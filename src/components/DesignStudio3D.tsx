@@ -33,6 +33,7 @@ import {
   Pause,
   Pencil,
   Play,
+  Printer,
   RotateCcw,
   RotateCw,
   Ruler,
@@ -45,7 +46,11 @@ import {
   Upload,
   Video,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
+import { DRAWING_SPECS, DrawingTabSpec } from '../data/ironworksData';
+import { TechnicalDrawings } from './TechnicalDrawings';
 import {
   IronworksScene,
   SceneInteractionMode,
@@ -139,7 +144,8 @@ export type StudioTab =
   | 'isometric'
   | 'color'
   | 'pickets'
-  | 'cutlist';
+  | 'cutlist'
+  | 'drawings';
 
 interface DesignStudio3DProps {
   onUseInQuote: (payload: {
@@ -160,6 +166,16 @@ interface DesignStudio3DProps {
   onUploadedPhotoChange?: Dispatch<SetStateAction<UploadedPhoto3D | null>>;
 }
 type ColorTarget = 'whole' | PartArea;
+
+// Studio piece -> technical-drawing tab (same mapping App.tsx uses for
+// the home-page drawings, so the studio and the home page agree).
+const PIECE_TO_DRAWING_TAB: Record<PieceType, DrawingTabSpec['id']> = {
+  gate: 'gate',
+  railing: 'railing',
+  'sculpture-base': 'sculpture',
+  'sign-frame': 'sign',
+  'patio-cover': 'patio',
+};
 
 const PIECE_ORDER: PieceType[] = [
   'gate',
@@ -206,6 +222,30 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${toHex(f(0))}${toHex(f(8))}${toHex(f(4))}`;
 }
 
+// AeroForge-style stepper button: sits beside a parametric slider so a
+// dimension can be nudged one step at a time, exactly like the AeroForge
+// Engine Block sliders/steppers.
+function StepperButton({
+  label,
+  symbol,
+  onStep,
+}: {
+  label: string;
+  symbol: string;
+  onStep: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onStep}
+      className="w-8 h-8 shrink-0 rounded border border-[#2a2a2e] bg-[#18181b] text-[#e8a317] text-lg font-bold leading-none cursor-pointer hover:border-[#c9883d]"
+    >
+      {symbol}
+    </button>
+  );
+}
+
 export function DesignStudio3D({
   onUseInQuote,
   onSelectPieceForGuide,
@@ -248,6 +288,15 @@ export function DesignStudio3D({
   const [internalStudioTab, setInternalStudioTab] = useState<StudioTab>('3d');
   const studioTab = activeStudioTab ?? internalStudioTab;
   const setStudioTab = onStudioTabChange ?? setInternalStudioTab;
+
+  // Technical-drawings tab inside the studio: follows the piece when the
+  // piece changes, but the visitor can browse all five drawings freely
+  // until then. (The home page keeps its own drawing tab in App.tsx.)
+  const [studioDrawingTab, setStudioDrawingTab] =
+    useState<DrawingTabSpec['id']>(PIECE_TO_DRAWING_TAB[config.piece]);
+  useEffect(() => {
+    setStudioDrawingTab(PIECE_TO_DRAWING_TAB[config.piece]);
+  }, [config.piece]);
   const [internalUploadedPhoto, setInternalUploadedPhoto] =
     useState<UploadedPhoto3D | null>(null);
   const isPhotoControlled = onUploadedPhotoChange !== undefined;
@@ -280,6 +329,12 @@ export function DesignStudio3D({
   const [recording, setRecording] = useState(false);
   const [uploadingSampleArt, setUploadingSampleArt] = useState(false);
   const [uploadingSignPic, setUploadingSignPic] = useState(false);
+  // Fabrication upload: received-file size (for the confirmation card) and
+  // what Ray should do with the file (flows into the quote description).
+  const [sampleArtSize, setSampleArtSize] = useState<number | null>(null);
+  const [fabIntent, setFabIntent] = useState<'print' | 'cut' | 'reference'>(
+    'reference',
+  );
   const [sharedBannerDismissed, setSharedBannerDismissed] = useState(false);
 
   // Send to Cut share link state
@@ -711,6 +766,59 @@ export function DesignStudio3D({
     onSelectPieceForGuide?.(piece);
   };
 
+  // AeroForge-style parametric steppers: nudge a dimension by its spec step,
+  // clamped to the same min/max the slider uses, rounded to avoid float drift.
+  // The sliders rebuild the 3D view, blueprint, and cut list live on every move.
+  const stepDimension = (key: 'width' | 'height' | 'depth', dir: 1 | -1) => {
+    // Depth bounds are optional in the piece spec (only depth pieces set
+    // them) — fall back to the same defaults the slider uses.
+    const step =
+      key === 'width'
+        ? pieceSpec.widthStep
+        : key === 'height'
+          ? pieceSpec.heightStep
+          : (pieceSpec.depthStep ?? 0.25);
+    const min =
+      key === 'width'
+        ? pieceSpec.widthMin
+        : key === 'height'
+          ? pieceSpec.heightMin
+          : (pieceSpec.depthMin ?? 0.5);
+    const maxBase =
+      key === 'width'
+        ? pieceSpec.widthMax
+        : key === 'height'
+          ? pieceSpec.heightMax
+          : (pieceSpec.depthMax ?? 6);
+    setConfig((prev) => {
+      const cur = prev[key] ?? 0;
+      const max =
+        config.sizeMode === 'standard' ? maxBase : Math.max(maxBase || 6, cur);
+      const next = Math.round((cur + dir * step) * 100) / 100;
+      return { ...prev, [key]: Math.min(Math.max(min, next), max) };
+    });
+  };
+
+  const stepSpacing = (
+    key: 'postSpacing' | 'picketSpacing',
+    dir: 1 | -1,
+  ) => {
+    const [min, max, step] =
+      key === 'postSpacing' ? [4, 8, 0.5] : [3, 6, 0.5];
+    setConfig((prev) => ({
+      ...prev,
+      [key]: Math.min(
+        Math.max(min, Math.round((prev[key] + dir * step) * 100) / 100),
+        max,
+      ),
+    }));
+  };
+
+  const formatFileSize = (bytes: number) =>
+    bytes >= 1024 * 1024
+      ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
   const handleLoadSampleGate = () => {
     setConfig({
       ...SAMPLE_GATE_CONFIG,
@@ -972,6 +1080,13 @@ export function DesignStudio3D({
         URL.revokeObjectURL(prevDownload);
       }
       setConfig((prev) => ({ ...prev, sampleArt: parsed }));
+      setSampleArtSize(file.size);
+      // Fabrication intent follows what the file actually is — a 3D model
+      // defaults to print, a drawing to cut, anything else to reference.
+      if (parsed.kind === 'model3d') setFabIntent('print');
+      else if (parsed.kind === 'dxf' || parsed.kind === 'svg')
+        setFabIntent('cut');
+      else setFabIntent('reference');
       if (parsed.kind === 'photo') {
         setStatus({
           text: `Loaded "${parsed.fileName}" — reference preview ready with browser-generated 3D relief heightmap and flat plasma cut-pattern outline.`,
@@ -1015,6 +1130,7 @@ export function DesignStudio3D({
       URL.revokeObjectURL(config.sampleArt.downloadUrl);
     }
     setConfig((prev) => ({ ...prev, sampleArt: null }));
+    setSampleArtSize(null);
   };
 
   const handleSignPictureUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1913,6 +2029,27 @@ export function DesignStudio3D({
     });
   };
 
+  // "Start a quote" from a drawing inside the studio. When the drawing
+  // matches the piece being configured, the quote carries the live
+  // dimensions; otherwise it says plainly the measurements are still to
+  // confirm with Ray — never a configured size on another piece's drawing.
+  const handleDrawingsStartQuote = (quoteType: string) => {
+    const spec = DRAWING_SPECS.find((s) => s.quoteType === quoteType);
+    const matchesPiece =
+      Boolean(config.hasPiece) &&
+      spec?.id === PIECE_TO_DRAWING_TAB[config.piece];
+    onUseInQuote({
+      quoteType,
+      size:
+        matchesPiece && config.hasPiece
+          ? dimsText(config)
+          : 'To measure — see drawing',
+      descriptionLine: matchesPiece
+        ? `Configured in the 3D studio: ${describeConfig(config)}.`
+        : `From the ${spec?.title ?? 'technical'} drawing — measurements to confirm with Ray.`,
+    });
+  };
+
   const handleDownloadCutListCsv = () => {
     if (!config.hasPiece) {
       setStatus({
@@ -1958,27 +2095,61 @@ export function DesignStudio3D({
 
   return (
     <div className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-4 sm:p-6 mt-7">
-      {/* Studio intro + Tabs */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[#2a2a2e]">
-        <div>
-          <p className="font-display uppercase tracking-[0.22em] text-xs sm:text-sm text-[#c9883d] mb-1">
-            Try it in 3D — realistic rendering
-          </p>
-          <h3 className="text-2xl sm:text-3xl text-[#e8a317] m-0">
-            Design Studio — drag to rotate
-          </h3>
-          <p className="text-sm sm:text-base text-[#cfc9bf] mt-2 mb-0 max-w-2xl">
-            Configure a gate, railing, sculpture base, sign frame, or patio
-            cover frame. Tap directly on parts of the 3D piece to color
-            specific areas, upload sample art for browser relief/cut outlines,
-            check the 2D Blueprint, or export DXF, STL, Blueprint PNG, Still PNG,
-            or Turntable Video.
-          </p>
+      {/* AEROFORGE-STYLE TWO-ROW COMMAND SHELL — every studio function one tap away, plain-verb labels, no hidden menus */}
+      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6 bg-[#101012] border-b-2 border-[#c9883d] rounded-t-xl overflow-hidden">
+        {/* ROW 1: Top Menu Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-[#2a2a2e]">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="px-2.5 py-1 rounded-md bg-[#c9883d] text-[#141210] font-bold text-xs tracking-[0.04em] whitespace-nowrap">
+              RAY'S IRONWORKS · DESIGN STUDIO
+            </span>
+            <div>
+              <h3 className="text-lg sm:text-xl text-[#f2efe8] m-0 leading-tight">
+                Design Studio — drag to rotate
+              </h3>
+              <p className="text-[11px] text-[#a8a29a] m-0">
+                Every control one tap away — no hidden menus · Configure,
+                draw, export, quote
+              </p>
+            </div>
+          </div>
+
+          {/* Top Menu Action Strip */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleLoadSampleGate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#c9883d] bg-[#1c1a16] hover:bg-[#c9883d] hover:text-[#141210] text-[#e8a317] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shadow-sm whitespace-nowrap"
+              title="Load default 10 ft x 6 ft gate in 3D, 2D Blueprint, and Isometric views"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Load sample gate
+            </button>
+            {config.hasPiece && (
+              <button
+                type="button"
+                onClick={handleClearToEmptySpace}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3a3a40] bg-[#141416] hover:border-[#f87171] hover:text-[#fca5a5] text-[#cfc9bf] font-medium text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
+                title="Clear piece and start with empty space in all views"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Empty space
+              </button>
+            )}
+            <span
+              className="inline-flex items-center px-3 py-2 rounded-lg border border-dashed border-[#e8a317]/70 bg-[#1c1a16] text-[#e8a317] text-xs sm:text-sm font-semibold whitespace-nowrap tabular-nums"
+              title="Current piece and size"
+            >
+              {config.hasPiece
+                ? `${PIECES[config.piece].label} · ${formatFeetInches(config.width)} × ${formatFeetInches(config.height)}`
+                : 'Empty workspace'}
+            </span>
+          </div>
         </div>
 
-        {/* Studio Mode Tabs */}
-        <div
-          className="inline-flex flex-wrap p-1 rounded-lg bg-[#101012] border border-[#2a2a2e] gap-1 shrink-0"
+        {/* ROW 2: Second-Row Workspace Tabs */}
+        <nav
+          className="flex gap-2 overflow-x-auto px-4 sm:px-6 py-2"
           role="tablist"
           aria-label="Design studio tabs"
         >
@@ -1987,10 +2158,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === '3d'}
             onClick={() => setStudioTab('3d')}
-            className={`font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === '3d'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             3D View
@@ -2000,10 +2171,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === '2d'}
             onClick={() => setStudioTab('2d')}
-            className={`font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === '2d'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             2D Blueprint
@@ -2013,10 +2184,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === 'sign'}
             onClick={() => setStudioTab('sign')}
-            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === 'sign'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             <Type className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2027,10 +2198,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === 'isometric'}
             onClick={() => setStudioTab('isometric')}
-            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === 'isometric'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             <Compass className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2041,10 +2212,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === 'color'}
             onClick={() => setStudioTab('color')}
-            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === 'color'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             <Palette className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2055,10 +2226,10 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === 'pickets'}
             onClick={() => setStudioTab('pickets')}
-            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === 'pickets'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             <Grid2x2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2069,19 +2240,55 @@ export function DesignStudio3D({
             role="tab"
             aria-selected={studioTab === 'cutlist'}
             onClick={() => setStudioTab('cutlist')}
-            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
               studioTab === 'cutlist'
-                ? 'bg-[#c9883d] text-[#141210] font-semibold'
-                : 'text-[#cfc9bf] hover:text-[#f2efe8]'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
             <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
             Material Cut List
           </button>
-        </div>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioTab === 'drawings'}
+            onClick={() => setStudioTab('drawings')}
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              studioTab === 'drawings'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
+            }`}
+          >
+            <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+            Drawings
+          </button>
+          <button
+            type="button"
+            disabled
+            aria-disabled="true"
+            title="Section cut needs a clipping-plane build in the 3D scene — not yet working."
+            className="inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border border-dashed border-[#4a4a52] bg-[#141416] text-[#8a8f98] cursor-not-allowed whitespace-nowrap"
+          >
+            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
+            Section cut
+            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#7f1d1d] text-[#fecaca] font-bold normal-case tracking-normal">
+              NOT YET WORKING
+            </span>
+          </button>
+        </nav>
       </div>
 
-      {/* Piece Type Selector Bar with Load Sample Gate and Empty Space controls */}
+      {/* Studio intro — plain description under the shell */}
+      <p className="text-sm sm:text-base text-[#cfc9bf] mt-4 mb-0 max-w-2xl">
+        Configure a gate, railing, sculpture base, sign frame, or patio
+        cover frame. Tap directly on parts of the 3D piece to color
+        specific areas, upload sample art for browser relief/cut outlines,
+        check the 2D Blueprint, or export DXF, STL, Blueprint PNG, Still PNG,
+        or Turntable Video.
+      </p>
+
+      {/* Piece Type Selector Bar — Load sample gate / Empty space live in the Row 1 action strip above */}
       <div className="flex flex-wrap items-center justify-between gap-3 py-4 border-b border-[#2a2a2e]">
         <div
           className="flex flex-wrap items-center gap-2"
@@ -2109,29 +2316,6 @@ export function DesignStudio3D({
           })}
         </div>
 
-        {/* Load sample gate & Clear to empty space */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleLoadSampleGate}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#c9883d] bg-[#1c1a16] hover:bg-[#c9883d] hover:text-[#141210] text-[#e8a317] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shadow-sm whitespace-nowrap"
-            title="Load default 10 ft x 6 ft gate in 3D, 2D Blueprint, and Isometric views"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            Load sample gate
-          </button>
-          {config.hasPiece && (
-            <button
-              type="button"
-              onClick={handleClearToEmptySpace}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3a3a40] bg-[#141416] hover:border-[#f87171] hover:text-[#fca5a5] text-[#cfc9bf] font-medium text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
-              title="Clear piece and start with empty space in all views"
-            >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              Empty space
-            </button>
-          )}
-        </div>
       </div>
 
       {/* NEW Technical Drawing Tab — Placed Directly Under Piece-Type Selector Bar */}
@@ -3479,6 +3663,15 @@ export function DesignStudio3D({
         </div>
       )}
 
+      {/* Technical Drawings Tab — the home-page drawings, now reachable from inside the studio; follows the piece, browsable across all five types */}
+      {studioTab === 'drawings' && (
+        <TechnicalDrawings
+          activeTab={studioDrawingTab}
+          onChangeTab={setStudioDrawingTab}
+          onStartQuote={handleDrawingsStartQuote}
+        />
+      )}
+
       {/* Main 2-Column Studio Workbench */}
       <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-6 pt-5 items-start">
         {/* Left: Viewport + Mode Bar / Drawing / Accents + Export Choices */}
@@ -4425,6 +4618,127 @@ export function DesignStudio3D({
                   </div>
                 </div>
 
+                {/* 3D Printing & Fabrication Files */}
+                <div className="rounded-lg border border-[#c9883d]/50 bg-[#141210] p-3 space-y-2.5">
+                  <h5 className="font-display uppercase tracking-[0.1em] text-xs text-[#e8a317] m-0 flex items-center gap-2">
+                    <Printer className="w-4 h-4" aria-hidden="true" />
+                    3D Printing &amp; Fabrication Files
+                  </h5>
+                  <p className="text-[11px] text-[#cfc9bf] m-0">
+                    Upload a file to 3D print or cut — STL, DXF, OBJ, STEP,
+                    SVG, or a photo or drawing. Each format is handled plainly
+                    below. Files stay in your browser; nothing is sent to a
+                    printer or uploaded anywhere. When you send the quote, the
+                    file name, format, and your choice below go to Ray by email
+                    so he can review it.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                    {[
+                      {
+                        fmt: 'STL · OBJ · GLB · GLTF · 3MF · PLY · FBX',
+                        what: 'Loads in 3D as a printable mesh preview',
+                      },
+                      {
+                        fmt: 'DXF',
+                        what: '2D cut outline for plasma / CNC',
+                      },
+                      {
+                        fmt: 'SVG',
+                        what: 'Vector cut outline',
+                      },
+                      {
+                        fmt: 'STEP · IGES · DWG',
+                        what: 'Stored as reference — Ray reviews it; needs conversion',
+                      },
+                      {
+                        fmt: 'JPG · PNG · PDF',
+                        what: 'Photo / drawing reference — relief + cut outline',
+                      },
+                    ].map((row) => (
+                      <div
+                        key={row.fmt}
+                        className="rounded border border-white/10 bg-[#101012] px-2.5 py-1.5"
+                      >
+                        <span className="block font-semibold text-[#e8c97a]">
+                          {row.fmt}
+                        </span>
+                        <span className="text-[#a8a29a]">{row.what}</span>
+                      </div>
+                    ))}
+                  </div>
+                  <input
+                    type="file"
+                    accept=".stl,.dxf,.obj,.step,.stp,.iges,.igs,.svg,.png,.jpg,.jpeg,.pdf,.glb,.gltf,.3mf,.ply,.fbx"
+                    onChange={handleStudioFileUpload}
+                    className="block w-full text-xs text-[#cfc9bf] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[#c9883d]/70 file:bg-[#1c1a16] file:text-[#e8a317] file:text-xs file:font-semibold file:cursor-pointer cursor-pointer"
+                    aria-label="Upload a 3D printing or fabrication file"
+                  />
+                  {config.sampleArt && (
+                    <div className="rounded border border-[#c9883d]/40 bg-[#1c1a16] px-2.5 py-2 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#e8c97a] break-all">
+                          {config.sampleArt.fileName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={clearSampleArt}
+                          className="text-[11px] text-[#a8a29a] hover:text-[#e8a317] underline cursor-pointer"
+                        >
+                          Remove file
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#cfc9bf] m-0">
+                        {sampleArtSize !== null
+                          ? `${formatFileSize(sampleArtSize)} · `
+                          : ''}
+                        {(config.sampleArt.fileExt ?? '').toUpperCase()} ·{' '}
+                        {config.sampleArt.kind === 'model3d'
+                          ? 'Loaded in 3D as a printable mesh preview.'
+                          : config.sampleArt.kind === 'dxf' ||
+                              config.sampleArt.kind === 'svg'
+                            ? `${config.sampleArt.cutSegments?.length ?? 0} outline segments ready for the cut pattern.`
+                            : config.sampleArt.kind === 'photo'
+                              ? 'Reference preview with 3D relief heightmap and cut outline.'
+                              : 'Stored as a reference — Ray reviews it; needs conversion to use in the model.'}
+                      </p>
+                    </div>
+                  )}
+                  <div>
+                    <span className="block text-[11px] font-semibold text-[#e8c97a] mb-1.5">
+                      What should Ray do with this file?
+                    </span>
+                    <div
+                      className="grid grid-cols-3 gap-1.5"
+                      role="radiogroup"
+                      aria-label="Fabrication file intent"
+                    >
+                      {(
+                        [
+                          { id: 'print', label: '3D print it' },
+                          { id: 'cut', label: 'Cut from file' },
+                          { id: 'reference', label: 'Reference for Ray' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={fabIntent === opt.id}
+                          onClick={() => setFabIntent(opt.id)}
+                          className={`py-1.5 px-2 rounded text-xs font-semibold cursor-pointer transition-colors ${
+                            fabIntent === opt.id
+                              ? 'bg-[#c9883d] text-[#141210]'
+                              : 'text-[#cfc9bf] hover:text-[#f2efe8] border border-[#2a2a2e]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+
                 {/* Schematic Blueprint Canvas */}
                 <canvas
                   ref={cutListCanvasRef}
@@ -4642,6 +4956,42 @@ export function DesignStudio3D({
                   Freeze 3D View
                 </>
               )}
+            </button>
+
+            <button
+              type="button"
+              aria-label="Zoom in"
+              title="Zoom in"
+              disabled={!is3DViewportActive || webglFailed}
+              onClick={() => sceneRef.current?.zoomBy(0.8)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cfc9bf]/60 text-sm font-semibold text-white hover:border-[#e8a317] hover:text-[#e8a317] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              <ZoomIn className="w-4 h-4" aria-hidden="true" />
+              Zoom in
+            </button>
+
+            <button
+              type="button"
+              aria-label="Zoom out"
+              title="Zoom out"
+              disabled={!is3DViewportActive || webglFailed}
+              onClick={() => sceneRef.current?.zoomBy(1.25)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cfc9bf]/60 text-sm font-semibold text-white hover:border-[#e8a317] hover:text-[#e8a317] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              <ZoomOut className="w-4 h-4" aria-hidden="true" />
+              Zoom out
+            </button>
+
+            <button
+              type="button"
+              aria-label="Reset 3D view"
+              title="Reset 3D view to the default camera"
+              disabled={!is3DViewportActive || webglFailed}
+              onClick={() => sceneRef.current?.resetView()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cfc9bf]/60 text-sm font-semibold text-white hover:border-[#e8a317] hover:text-[#e8a317] disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
+              Reset view
             </button>
 
             <label className="inline-flex items-center gap-2 text-sm text-[#d5cfc5] cursor-pointer ml-auto">
@@ -5154,9 +5504,13 @@ export function DesignStudio3D({
                 className="inline-flex items-center gap-1 text-xs text-[#a8a29a] hover:text-[#e8a317] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                Reset size
+                Reset to standard
               </button>
             </div>
+            <p className="text-[11px] text-[#a8a29a] m-0">
+              Sliders and steppers rebuild the 3D view, blueprint, and cut
+              list live — every value flows into the exports and the quote.
+            </p>
 
             {/* Size Mode Selector: Standard | Custom | Artistic */}
             <div>
@@ -5297,22 +5651,26 @@ export function DesignStudio3D({
                   {formatFeetInches(config.width)}
                 </span>
               </div>
-              <input
-                id="cfg-width"
-                type="range"
-                min={pieceSpec.widthMin}
-                max={
-                  config.sizeMode === 'standard'
-                    ? pieceSpec.widthMax
-                    : Math.max(pieceSpec.widthMax, config.width)
-                }
-                step={pieceSpec.widthStep}
-                value={config.width}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, width: +e.target.value }))
-                }
-                className="w-full accent-[#c9883d]"
-              />
+              <div className="flex items-center gap-2">
+                <StepperButton label="Decrease width" symbol="−" onStep={() => stepDimension('width', -1)} />
+                <input
+                  id="cfg-width"
+                  type="range"
+                  min={pieceSpec.widthMin}
+                  max={
+                    config.sizeMode === 'standard'
+                      ? pieceSpec.widthMax
+                      : Math.max(pieceSpec.widthMax, config.width)
+                  }
+                  step={pieceSpec.widthStep}
+                  value={config.width}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, width: +e.target.value }))
+                  }
+                  className="flex-1 min-w-0 accent-[#c9883d]"
+                />
+                <StepperButton label="Increase width" symbol="+" onStep={() => stepDimension('width', 1)} />
+              </div>
             </div>
 
             <div>
@@ -5324,22 +5682,26 @@ export function DesignStudio3D({
                   {formatFeetInches(config.height)}
                 </span>
               </div>
-              <input
-                id="cfg-height"
-                type="range"
-                min={pieceSpec.heightMin}
-                max={
-                  config.sizeMode === 'standard'
-                    ? pieceSpec.heightMax
-                    : Math.max(pieceSpec.heightMax, config.height)
-                }
-                step={pieceSpec.heightStep}
-                value={config.height}
-                onChange={(e) =>
-                  setConfig((prev) => ({ ...prev, height: +e.target.value }))
-                }
-                className="w-full accent-[#c9883d]"
-              />
+              <div className="flex items-center gap-2">
+                <StepperButton label="Decrease height" symbol="−" onStep={() => stepDimension('height', -1)} />
+                <input
+                  id="cfg-height"
+                  type="range"
+                  min={pieceSpec.heightMin}
+                  max={
+                    config.sizeMode === 'standard'
+                      ? pieceSpec.heightMax
+                      : Math.max(pieceSpec.heightMax, config.height)
+                  }
+                  step={pieceSpec.heightStep}
+                  value={config.height}
+                  onChange={(e) =>
+                    setConfig((prev) => ({ ...prev, height: +e.target.value }))
+                  }
+                  className="flex-1 min-w-0 accent-[#c9883d]"
+                />
+                <StepperButton label="Increase height" symbol="+" onStep={() => stepDimension('height', 1)} />
+              </div>
             </div>
 
             {pieceSpec.depth && (
@@ -5352,22 +5714,26 @@ export function DesignStudio3D({
                     {formatFeetInches(config.depth)}
                   </span>
                 </div>
-                <input
-                  id="cfg-depth"
-                  type="range"
-                  min={pieceSpec.depthMin}
-                  max={
-                    config.sizeMode === 'standard'
-                      ? pieceSpec.depthMax
-                      : Math.max(pieceSpec.depthMax || 6, config.depth)
-                  }
-                  step={pieceSpec.depthStep}
-                  value={config.depth}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, depth: +e.target.value }))
-                  }
-                  className="w-full accent-[#c9883d]"
-                />
+                <div className="flex items-center gap-2">
+                  <StepperButton label="Decrease depth" symbol="−" onStep={() => stepDimension('depth', -1)} />
+                  <input
+                    id="cfg-depth"
+                    type="range"
+                    min={pieceSpec.depthMin}
+                    max={
+                      config.sizeMode === 'standard'
+                        ? pieceSpec.depthMax
+                        : Math.max(pieceSpec.depthMax || 6, config.depth)
+                    }
+                    step={pieceSpec.depthStep}
+                    value={config.depth}
+                    onChange={(e) =>
+                      setConfig((prev) => ({ ...prev, depth: +e.target.value }))
+                    }
+                    className="flex-1 min-w-0 accent-[#c9883d]"
+                  />
+                  <StepperButton label="Increase depth" symbol="+" onStep={() => stepDimension('depth', 1)} />
+                </div>
               </div>
             )}
 
@@ -5557,21 +5923,25 @@ export function DesignStudio3D({
                     {config.postSpacing} ft
                   </span>
                 </div>
-                <input
-                  id="cfg-postspacing"
-                  type="range"
-                  min={4}
-                  max={8}
-                  step={0.5}
-                  value={config.postSpacing}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      postSpacing: +e.target.value,
-                    }))
-                  }
-                  className="w-full accent-[#c9883d]"
-                />
+                <div className="flex items-center gap-2">
+                  <StepperButton label="Decrease post spacing" symbol="−" onStep={() => stepSpacing('postSpacing', -1)} />
+                  <input
+                    id="cfg-postspacing"
+                    type="range"
+                    min={4}
+                    max={8}
+                    step={0.5}
+                    value={config.postSpacing}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        postSpacing: +e.target.value,
+                      }))
+                    }
+                    className="flex-1 min-w-0 accent-[#c9883d]"
+                  />
+                  <StepperButton label="Increase post spacing" symbol="+" onStep={() => stepSpacing('postSpacing', 1)} />
+                </div>
               </div>
             )}
 
@@ -5585,21 +5955,25 @@ export function DesignStudio3D({
                     {config.picketSpacing} in
                   </span>
                 </div>
-                <input
-                  id="cfg-picketspacing"
-                  type="range"
-                  min={3}
-                  max={6}
-                  step={0.5}
-                  value={config.picketSpacing}
-                  onChange={(e) =>
-                    setConfig((prev) => ({
-                      ...prev,
-                      picketSpacing: +e.target.value,
-                    }))
-                  }
-                  className="w-full accent-[#c9883d]"
-                />
+                <div className="flex items-center gap-2">
+                  <StepperButton label="Decrease picket spacing" symbol="−" onStep={() => stepSpacing('picketSpacing', -1)} />
+                  <input
+                    id="cfg-picketspacing"
+                    type="range"
+                    min={3}
+                    max={6}
+                    step={0.5}
+                    value={config.picketSpacing}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        picketSpacing: +e.target.value,
+                      }))
+                    }
+                    className="flex-1 min-w-0 accent-[#c9883d]"
+                  />
+                  <StepperButton label="Increase picket spacing" symbol="+" onStep={() => stepSpacing('picketSpacing', 1)} />
+                </div>
               </div>
             )}
 
@@ -6005,19 +6379,36 @@ export function DesignStudio3D({
             <button
               type="button"
               onClick={() => {
-                if (!config.hasPiece && !uploadedPhoto) {
+                if (!config.hasPiece && !uploadedPhoto && !config.sampleArt) {
                   setStatus({
-                    text: 'No piece configured yet. Select a piece type (Gate, Railing, etc.) or click "Load sample gate" first to include it in your quote.',
+                    text: 'No piece configured yet. Select a piece type (Gate, Railing, etc.), click "Load sample gate", or upload a fabrication file first to include it in your quote.',
                     kind: 'warn',
                   });
                   return;
                 }
                 onUseInQuote({
-                  quoteType: uploadedPhoto ? 'Custom Metalwork' : pieceSpec.qType,
-                  size: uploadedPhoto ? 'From uploaded photo' : dimsText(config),
-                  descriptionLine: uploadedPhoto
-                    ? `Configured from uploaded photo (${uploadedPhoto.fileName}): 3D relief model interpretation.`
-                    : `Configured in the 3D studio: ${describeConfig(config)}.`,
+                  quoteType:
+                    uploadedPhoto || (config.sampleArt && !config.hasPiece)
+                      ? 'Custom Metalwork'
+                      : pieceSpec.qType,
+                  size: uploadedPhoto
+                    ? 'From uploaded photo'
+                    : config.sampleArt && !config.hasPiece
+                      ? 'From uploaded file'
+                      : dimsText(config),
+                  descriptionLine:
+                    (uploadedPhoto
+                      ? `Configured from uploaded photo (${uploadedPhoto.fileName}): 3D relief model interpretation.`
+                      : `Configured in the 3D studio: ${describeConfig(config)}.`) +
+                    (config.sampleArt
+                      ? ` Fabrication file: ${config.sampleArt.fileName} (${(config.sampleArt.fileExt ?? '').toUpperCase()}) — ${
+                          fabIntent === 'print'
+                            ? '3D print it'
+                            : fabIntent === 'cut'
+                              ? 'cut from file'
+                              : 'reference for Ray'
+                        }.`
+                      : ''),
                 });
               }}
               className="w-full py-3 px-4 rounded-lg bg-[#c9883d] hover:bg-[#e8a317] text-[#141210] font-bold text-base transition-colors cursor-pointer"

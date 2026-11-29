@@ -707,6 +707,41 @@ export class IronworksScene {
     }
   }
 
+  /**
+   * Reset the 3D view to the default camera. With a piece loaded the
+   * camera reframes on the piece (same framing as a piece change);
+   * on the empty workspace it returns to the default (10, 7, 14) view.
+   */
+  public resetView() {
+    if (this.disposed) return;
+    if (this.currentState.hasPiece) {
+      this.frameCamera();
+    } else {
+      this.camera.position.set(10, 7, 14);
+      this.controls.target.set(0, 1.5, 0);
+      this.controls.update();
+    }
+    this.requestRender();
+  }
+
+  /**
+   * Move the camera toward (factor < 1) or away from (factor > 1) the
+   * current target, clamped to the orbit controls' min/max distance.
+   * Same zoom the scroll wheel gives, as a button.
+   */
+  public zoomBy(factor: number) {
+    if (this.disposed) return;
+    const offset = this.camera.position.clone().sub(this.controls.target);
+    const nextLength = Math.min(
+      Math.max(offset.length() * factor, this.controls.minDistance),
+      this.controls.maxDistance,
+    );
+    offset.setLength(nextLength);
+    this.camera.position.copy(this.controls.target).add(offset);
+    this.controls.update();
+    this.requestRender();
+  }
+
   private handlePointerDown = (e: PointerEvent) => {
     this.pointerDownPos = { x: e.clientX, y: e.clientY };
   };

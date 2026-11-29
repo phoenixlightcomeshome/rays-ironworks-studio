@@ -40,9 +40,6 @@ export function GallerySection({
               <h3 className="text-xl sm:text-2xl text-[#f2efe8] m-0">
                 Beverly Hills House railing
               </h3>
-              <span className="text-xs sm:text-sm text-[#c9883d]">
-                More angles of this railing are coming
-              </span>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -85,22 +82,102 @@ export function GallerySection({
                 </figcaption>
               </figure>
 
-              <div className="h-64 sm:h-auto min-h-[256px] rounded-xl border-2 border-dashed border-[#2f2f35] bg-[#141416]/70 flex flex-col items-center justify-center p-5 text-center">
-                <span className="font-display uppercase tracking-[0.14em] text-xs text-[#c9883d] mb-1">
-                  Angle 3
-                </span>
-                <p className="text-sm text-[#a8a29a] m-0 max-w-[220px]">
-                  More angles of this Beverly Hills railing coming soon.
-                </p>
-              </div>
+              <figure className="m-0 bg-[#141416] border border-[#2a2a2e] rounded-xl overflow-hidden flex flex-col">
+                <ResilientImage
+                  src="/images/beverly-hills-wip-polishing-rail.jpg"
+                  alt="Polishing the black steel top rail of the Beverly Hills House railing"
+                  onClick={() =>
+                    onOpenLightbox({
+                      src: '/images/beverly-hills-wip-polishing-rail.jpg',
+                      alt: 'Polishing the black steel top rail of the Beverly Hills House railing',
+                      caption:
+                        'Beverly Hills House — Work in progress: polishing the top rail smooth by hand.',
+                    })
+                  }
+                  className="w-full h-64 object-contain bg-[#101012] cursor-zoom-in hover:opacity-95 transition-opacity"
+                />
+                <figcaption className="px-4 py-3 text-sm text-[#cfc9bf]">
+                  <strong className="text-[#f2efe8]">
+                    Polishing the top rail
+                  </strong>{' '}
+                  — sanding the top rail smooth by hand.
+                </figcaption>
+              </figure>
+
+              <figure className="m-0 bg-[#141416] border border-[#2a2a2e] rounded-xl overflow-hidden flex flex-col">
+                <ResilientImage
+                  src="/images/beverly-hills-wip-deck-run.jpg"
+                  alt="Beverly Hills House railing run along the wood deck with posts set"
+                  onClick={() =>
+                    onOpenLightbox({
+                      src: '/images/beverly-hills-wip-deck-run.jpg',
+                      alt: 'Beverly Hills House railing run along the wood deck with posts set',
+                      caption:
+                        'Beverly Hills House — Work in progress: the railing run along the hillside deck, posts set and top rail going in.',
+                    })
+                  }
+                  className="w-full h-64 object-contain bg-[#101012] cursor-zoom-in hover:opacity-95 transition-opacity"
+                />
+                <figcaption className="px-4 py-3 text-sm text-[#cfc9bf]">
+                  <strong className="text-[#f2efe8]">
+                    The run along the deck
+                  </strong>{' '}
+                  — posts set on the base rail, top rail going in.
+                </figcaption>
+              </figure>
+
+              <figure className="m-0 bg-[#141416] border border-[#2a2a2e] rounded-xl overflow-hidden flex flex-col">
+                <ResilientImage
+                  src="/images/beverly-hills-wip-corner-joint.jpg"
+                  alt="Mitered corner joint of the Beverly Hills House railing top rail, clamped during fitting"
+                  onClick={() =>
+                    onOpenLightbox({
+                      src: '/images/beverly-hills-wip-corner-joint.jpg',
+                      alt: 'Mitered corner joint of the Beverly Hills House railing top rail, clamped during fitting',
+                      caption:
+                        'Beverly Hills House — Work in progress: mitered corner joint, clamped and fitted.',
+                    })
+                  }
+                  className="w-full h-64 object-contain bg-[#101012] cursor-zoom-in hover:opacity-95 transition-opacity"
+                />
+                <figcaption className="px-4 py-3 text-sm text-[#cfc9bf]">
+                  <strong className="text-[#f2efe8]">Mitered corner</strong>{' '}
+                  — the corner joint, clamped and fitted.
+                </figcaption>
+              </figure>
+
+              <figure className="m-0 bg-[#141416] border border-[#2a2a2e] rounded-xl overflow-hidden flex flex-col">
+                <ResilientImage
+                  src="/images/beverly-hills-wip-ray-on-site.jpg"
+                  alt="Ray on site at the Beverly Hills House railing"
+                  onClick={() =>
+                    onOpenLightbox({
+                      src: '/images/beverly-hills-wip-ray-on-site.jpg',
+                      alt: 'Ray on site at the Beverly Hills House railing',
+                      caption:
+                        'Beverly Hills House — Work in progress: Ray on site at the railing.',
+                    })
+                  }
+                  className="w-full h-64 object-contain bg-[#101012] cursor-zoom-in hover:opacity-95 transition-opacity"
+                />
+                <figcaption className="px-4 py-3 text-sm text-[#cfc9bf]">
+                  <strong className="text-[#f2efe8]">Ray on site</strong>{' '}
+                  — Ray at the Beverly Hills railing, hillside behind.
+                </figcaption>
+              </figure>
             </div>
 
             <p className="text-sm text-[#cfc9bf] mt-3 mb-0">
               <strong className="text-[#f2efe8]">
                 Beverly Hills House railing
               </strong>{' '}
-              — black steel slat railings for a hillside house. More angles of
-              this railing are coming.
+              — black steel slat railings for a hillside house.
+            </p>
+            <p className="text-sm text-[#cfc9bf] mt-2 mb-0">
+              <strong className="text-[#e8a317]">Work in progress</strong> —
+              the Beverly Hills hillside railing is still being installed.
+              These photos show the job as it stands: the rail taking shape
+              on the deck, the corners fitted by hand, and the man behind it.
             </p>
           </div>
         )}
