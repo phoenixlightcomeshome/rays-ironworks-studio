@@ -19,8 +19,11 @@ import {
   Compass,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   FileCode2,
   FileText,
+  FolderOpen,
   Grid2x2,
   ImagePlus,
   Layers,
@@ -38,6 +41,7 @@ import {
   RotateCw,
   Ruler,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Type,
@@ -45,6 +49,7 @@ import {
   Unlock,
   Upload,
   Video,
+  VideoOff,
   X,
   ZoomIn,
   ZoomOut,
@@ -53,24 +58,30 @@ import { DRAWING_SPECS, DrawingTabSpec } from '../data/ironworksData';
 import { TechnicalDrawings } from './TechnicalDrawings';
 import {
   IronworksScene,
+  PortalBackdropMode,
+  PortalEnvPreset,
   SceneInteractionMode,
   UploadedPhoto3D,
 } from '../three/IronworksScene';
+import { PhotoDeskewWorkspace } from './PhotoDeskewWorkspace';
+import { PortfolioPickerModal, PortfolioPickTarget } from './PortfolioPickerModal';
+import {
+  PortfolioPhotoEntry,
+  getRayPortfolioCatalogData,
+  loadPortfolioEntryAsDataUrl,
+} from '../portfolio/portfolioCatalogBridge';
+import {
+  SheetExtraModel,
+  SubmittalDrawingSheet,
+  computeEngineeringMetrics,
+} from './SubmittalDrawingSheet';
+import { isHeicFile } from '../utils/photoDeskew';
 import {
   PhotoDimension,
   formatPhotoDimensionLabel,
   getCachedPhotoRelief,
   getCalibrationSummaryText,
 } from '../utils/photoRelief';
-import {
-  SCALE_PRESETS,
-  isConvexQuad,
-  isHeicFile,
-  photoWidthInches,
-  pixelsPerInchFromScale,
-  rectifyImage,
-  type Point2D,
-} from '../utils/photoDeskew';
 
 export type { UploadedPhoto3D };
 import {
@@ -147,6 +158,8 @@ import {
 
 export type StudioTab =
   | '3d'
+  | 'deskew'
+  | 'submittal'
   | '2d'
   | 'sign'
   | 'technical'
@@ -329,35 +342,6 @@ export function DesignStudio3D({
   const [selectedPhotoDimId, setSelectedPhotoDimId] = useState<string | null>(null);
   const [photoReliefLoadVer, setPhotoReliefLoadVer] = useState(0);
 
-  // Photo deskew (Priority 1): four corner pins on the ORIGINAL photo, in
-  // normalized 0..1 coords, order [TL, TR, BR, BL]. Straighten swaps the
-  // working photo to the rectified image; the existing two-point calibration
-  // then runs on the rectified image. A new photo starts unstraightened and
-  // uncalibrated; changing the photo clears pins, rectification and scale.
-  const CORNER_PINS: [Point2D, Point2D, Point2D, Point2D] = [
-    { x: 0, y: 0 },
-    { x: 1, y: 0 },
-    { x: 1, y: 1 },
-    { x: 0, y: 1 },
-  ];
-  const [deskewPins, setDeskewPins] = useState<
-    [Point2D, Point2D, Point2D, Point2D] | null
-  >(null);
-  const [deskewBusy, setDeskewBusy] = useState(false);
-  const [deskewError, setDeskewError] = useState<string | null>(null);
-  const deskewImgRef = useRef<HTMLImageElement | null>(null);
-  const deskewDragRef = useRef<number | null>(null);
-  const deskewPhotoRef = useRef<string | null>(null);
-  // Reset pins to the corners whenever a different photo is loaded.
-  useEffect(() => {
-    const key = uploadedPhoto?.originalDataUrl ?? null;
-    if (key !== deskewPhotoRef.current) {
-      deskewPhotoRef.current = key;
-      setDeskewPins(key ? CORNER_PINS : null);
-      setDeskewError(null);
-    }
-  }, [uploadedPhoto?.originalDataUrl]);
-
   const [selectedColorTarget, setSelectedColorTarget] =
     useState<ColorTarget>('whole');
   const [gradientHue, setGradientHue] = useState(28);
@@ -398,6 +382,77 @@ export function DesignStudio3D({
   const [activeFreeStroke3D, setActiveFreeStroke3D] =
     useState<SignStroke | null>(null);
 
+  const [menusHidden, setMenusHidden] = useState(false);
+  const [portfolioModalTarget, setPortfolioModalTarget] =
+    useState<PortfolioPickTarget | null>(null);
+  const [portfolioBusyId, setPortfolioBusyId] = useState<string | null>(null);
+
+  // Live Portal controls: gate leaf swing, explode view, lighting, stage background, pier masks
+  const [swingDeg, setSwingDeg] = useState(0);
+  const [explodePct, setExplodePct] = useState(0);
+  const [envPreset, setEnvPreset] = useState<PortalEnvPreset>('courtyard');
+  const [horizonTiltDeg, setHorizonTiltDeg] = useState(0);
+  const [shadowOpacity, setShadowOpacity] = useState(0.4);
+  const [leftPierMaskPct, setLeftPierMaskPct] = useState(0);
+  const [rightPierMaskPct, setRightPierMaskPct] = useState(0);
+  const {
+    portalBackgrounds,
+    portalOptionalDiagrams,
+    photos: allPortfolioPhotos,
+  } = useMemo(() => getRayPortfolioCatalogData(), []);
+  const [stageBackdropMode, setStageBackdropMode] = useState<
+    'courtyard' | 'dark' | 'photo' | 'camera'
+  >('courtyard');
+  const [stageBackdropOrigin, setStageBackdropOrigin] = useState<
+    'courtyard' | 'dark' | 'portfolio' | 'device-upload' | 'camera'
+  >('courtyard');
+  const [stageBackdropUrl, setStageBackdropUrl] = useState<string | null>(null);
+  const [stageBackdropLabel, setStageBackdropLabel] = useState<string | null>(
+    null,
+  );
+  const [deviceSlotBackdrop, setDeviceSlotBackdrop] = useState<{
+    url: string;
+    fileName: string;
+  } | null>(null);
+  const [stageBackdropDim, setStageBackdropDim] = useState(15);
+  const [cameraError, setCameraError] = useState('');
+
+  // Art-Insert Panel Portal controls (plasma cutout / relief plaque / decal face)
+  const [artPortalEnabled, setArtPortalEnabled] = useState(false);
+  const [artPortalImgUrl, setArtPortalImgUrl] = useState<string | null>(null);
+  const [artPortalFileName, setArtPortalFileName] = useState<string | null>(
+    null,
+  );
+  const [artPortalMode, setArtPortalMode] = useState<
+    'plasma_cut' | 'relief' | 'decal'
+  >('plasma_cut');
+  const [artPortalThresh, setArtPortalThresh] = useState(130);
+  const [artPortalInvert, setArtPortalInvert] = useState(false);
+  const [artPortalScale, setArtPortalScale] = useState(1.0);
+  const [artPortalRotDeg, setArtPortalRotDeg] = useState(0);
+  const [artPortalOffX, setArtPortalOffX] = useState(0);
+  const [artPortalOffY, setArtPortalOffY] = useState(0);
+  const [artPortalThinWarn, setArtPortalThinWarn] = useState(false);
+  const [artPortalCutPercent, setArtPortalCutPercent] = useState(0);
+
+  // 3D Tape Measure readout
+  const [measureInfo, setMeasureInfo] = useState<{
+    feet: number;
+    inches: number;
+    mm: number;
+    hasStartOnly?: boolean;
+  } | null>(null);
+
+  // Multi-Model Technical Submittal Sheet state
+  const [sheetJobName, setSheetJobName] = useState(
+    'Custom Architectural Gate & Portal',
+  );
+  const [sheetDrawingNo, setSheetDrawingNo] = useState('RAY-2026-001');
+  const [sheetRevision, setSheetRevision] = useState('A');
+  const [sheetExtraModels, setSheetExtraModels] = useState<SheetExtraModel[]>(
+    [],
+  );
+
   const [status, setStatus] = useState<{
     text: string;
     kind: '' | 'ok' | 'warn';
@@ -428,14 +483,27 @@ export function DesignStudio3D({
   const section3UploadRef = useRef<HTMLInputElement | null>(null);
   const signPictureInputRef = useRef<HTMLInputElement | null>(null);
   const photo3dInputRef = useRef<HTMLInputElement | null>(null);
+  const stagePhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const stageVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const artPortalInputRef = useRef<HTMLInputElement | null>(null);
+  const artPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const is2DView = studioTab === '2d';
   const isTechView = studioTab === 'technical';
   const isIsoView = studioTab === 'isometric';
   const isCutListView = studioTab === 'cutlist';
+  const isDeskewView = studioTab === 'deskew';
+  const isSubmittalView = studioTab === 'submittal';
   const is3DViewportActive =
-    !is2DView && !isTechView && !isIsoView && !isCutListView;
+    !is2DView &&
+    !isTechView &&
+    !isIsoView &&
+    !isCutListView &&
+    !isDeskewView &&
+    !isSubmittalView;
   const detailedCutList = useMemo(() => buildDetailedCutList(config), [config]);
+  const engMetrics = useMemo(() => computeEngineeringMetrics(config), [config]);
 
   const allSignFonts = useMemo(() => {
     return [...SIGN_FONT_LIBRARY, ...installedFonts];
@@ -505,6 +573,9 @@ export function DesignStudio3D({
         onPhotoLoadError: (message) => {
           setStatus({ text: message, kind: 'warn' });
         },
+        onMeasureUpdate: (info) => {
+          setMeasureInfo(info);
+        },
       });
       sceneRef.current = instance;
       instance.setInteractionMode(interactionMode);
@@ -532,10 +603,32 @@ export function DesignStudio3D({
     };
   }, []);
 
-  // Sync uploadedPhoto to Three.js scene
+  // Sync uploadedPhoto to Three.js scene & propagate deskewed output back into Blank Insert Slot when active
   useEffect(() => {
     sceneRef.current?.setUploadedPhoto(uploadedPhoto);
-  }, [uploadedPhoto]);
+    if (
+      uploadedPhoto &&
+      deviceSlotBackdrop &&
+      uploadedPhoto.fileName === deviceSlotBackdrop.fileName &&
+      uploadedPhoto.dataUrl !== deviceSlotBackdrop.url
+    ) {
+      setDeviceSlotBackdrop({
+        url: uploadedPhoto.dataUrl,
+        fileName: uploadedPhoto.fileName,
+      });
+      if (
+        stageBackdropOrigin === 'device-upload' &&
+        stageBackdropMode === 'photo'
+      ) {
+        setStageBackdropUrl(uploadedPhoto.dataUrl);
+      }
+    }
+  }, [
+    uploadedPhoto,
+    deviceSlotBackdrop,
+    stageBackdropOrigin,
+    stageBackdropMode,
+  ]);
 
   // Clear pending dimension/calibration taps when photo changes or is removed
   useEffect(() => {
@@ -550,6 +643,204 @@ export function DesignStudio3D({
   useEffect(() => {
     sceneRef.current?.setInteractionMode(interactionMode);
   }, [interactionMode]);
+
+  // Keyboard shortcut 'H' to Hide/Show menus (AeroForge pattern; never intercepts typing)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'h' && e.key !== 'H') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setMenusHidden((prev) => !prev);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Re-fit WebGL viewport smoothly when menus retract or expand
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      sceneRef.current?.resize(true);
+    }, 240);
+    return () => window.clearTimeout(t);
+  }, [menusHidden]);
+
+  // Sync Live Portal options (swing test, explode view, stage backdrop, shadow, tilt, lighting)
+  useEffect(() => {
+    const backdropMode: PortalBackdropMode =
+      stageBackdropMode === 'photo' || stageBackdropMode === 'camera'
+        ? 'transparent'
+        : stageBackdropMode === 'dark'
+          ? 'dark'
+          : 'courtyard';
+    sceneRef.current?.setPortalOptions({
+      backdropMode,
+      shadowOpacity,
+      swingDeg,
+      explodePct,
+      horizonTiltDeg,
+      envPreset,
+    });
+  }, [
+    stageBackdropMode,
+    shadowOpacity,
+    swingDeg,
+    explodePct,
+    horizonTiltDeg,
+    envPreset,
+  ]);
+
+  // Process Art-Insert panel thresholded plasma cutout canvas and push to 3D scene
+  useEffect(() => {
+    if (!artPortalEnabled || !artPortalImgUrl) {
+      sceneRef.current?.setPortalArtOverlay(null);
+      setArtPortalThinWarn(false);
+      setArtPortalCutPercent(0);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      const size = 256;
+      const tmp = document.createElement('canvas');
+      tmp.width = size;
+      tmp.height = size;
+      const ctx = tmp.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, size, size);
+      ctx.save();
+      ctx.translate(size / 2 + artPortalOffX * 1.2, size / 2 - artPortalOffY * 1.2);
+      ctx.rotate((artPortalRotDeg * Math.PI) / 180);
+      const iw = Math.max(1, img.naturalWidth || img.width);
+      const ih = Math.max(1, img.naturalHeight || img.height);
+      const s = Math.min((size * 0.9) / iw, (size * 0.9) / ih) * artPortalScale;
+      ctx.drawImage(img, (-iw * s) / 2, (-ih * s) / 2, iw * s, ih * s);
+      ctx.restore();
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = size;
+      outCanvas.height = size;
+      const octx = outCanvas.getContext('2d');
+      if (!octx) return;
+
+      if (artPortalMode === 'decal') {
+        octx.drawImage(tmp, 0, 0);
+        setArtPortalThinWarn(false);
+        setArtPortalCutPercent(0);
+      } else {
+        const imgData = ctx.getImageData(0, 0, size, size);
+        const d = imgData.data;
+        let cutCount = 0;
+        let borderMetal = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          let isCut = lum < artPortalThresh;
+          if (artPortalInvert) isCut = !isCut;
+          if (isCut) {
+            cutCount++;
+            if (artPortalMode === 'plasma_cut') {
+              d[i] = 0;
+              d[i + 1] = 0;
+              d[i + 2] = 0;
+              d[i + 3] = 0;
+            } else {
+              // raised relief emboss contrast
+              d[i] = 205;
+              d[i + 1] = 178;
+              d[i + 2] = 135;
+              d[i + 3] = 255;
+            }
+          } else {
+            if (artPortalMode === 'plasma_cut') {
+              d[i] = 56;
+              d[i + 1] = 52;
+              d[i + 2] = 48;
+              d[i + 3] = 255;
+            } else {
+              d[i] = 44;
+              d[i + 1] = 42;
+              d[i + 2] = 40;
+              d[i + 3] = 255;
+            }
+            const px = (i / 4) % size;
+            const py = Math.floor(i / 4 / size);
+            if (px < 12 || px > size - 12 || py < 12 || py > size - 12) {
+              borderMetal++;
+            }
+          }
+        }
+        octx.putImageData(imgData, 0, 0);
+        const pct = Math.round((cutCount / (size * size)) * 100);
+        setArtPortalCutPercent(pct);
+        setArtPortalThinWarn(
+          artPortalMode === 'plasma_cut' &&
+            (pct > 70 || borderMetal < size * 18),
+        );
+      }
+
+      if (artPreviewCanvasRef.current) {
+        const pctx = artPreviewCanvasRef.current.getContext('2d');
+        if (pctx) {
+          pctx.clearRect(0, 0, artPreviewCanvasRef.current.width, artPreviewCanvasRef.current.height);
+          pctx.drawImage(
+            outCanvas,
+            0,
+            0,
+            artPreviewCanvasRef.current.width,
+            artPreviewCanvasRef.current.height,
+          );
+        }
+      }
+
+      sceneRef.current?.setPortalArtOverlay({
+        active: true,
+        mode: artPortalMode,
+        canvas: outCanvas,
+        scale: artPortalScale,
+      });
+    };
+    img.src = artPortalImgUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    artPortalEnabled,
+    artPortalImgUrl,
+    artPortalMode,
+    artPortalThresh,
+    artPortalInvert,
+    artPortalScale,
+    artPortalRotDeg,
+    artPortalOffX,
+    artPortalOffY,
+  ]);
+
+  // Stop live camera stream on unmount or exit from camera mode
+  useEffect(() => {
+    if (stageBackdropMode !== 'camera' && cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    return () => {
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        cameraStreamRef.current = null;
+      }
+    };
+  }, [stageBackdropMode]);
 
   // Ensure selected Google Font finishes loading and refresh 3D/2D canvases
   useEffect(() => {
@@ -574,26 +865,6 @@ export function DesignStudio3D({
       setPhotoReliefLoadVer((v) => v + 1),
     );
   }, [uploadedPhoto?.dataUrl, photoReliefLoadVer]);
-
-  // px/in + photo width in inches once the (rectified) photo is calibrated.
-  // Taps are normalized coords of the working photo; the relief entry carries
-  // the working photo's pixel size.
-  const deskewScaleReadout = useMemo(() => {
-    const cal = uploadedPhoto?.calibration;
-    const entry = photoReliefEntry;
-    if (!cal || !entry) return null;
-    const knownIn =
-      cal.unit === 'ft' ? cal.knownLength * 12 : cal.knownLength;
-    const ppi = pixelsPerInchFromScale(
-      { x: cal.x1 * entry.naturalWidth, y: cal.y1 * entry.naturalHeight },
-      { x: cal.x2 * entry.naturalWidth, y: cal.y2 * entry.naturalHeight },
-      knownIn,
-    );
-    if (ppi === null) return null;
-    const wIn = photoWidthInches(entry.naturalWidth, ppi);
-    if (wIn === null) return null;
-    return { ppi, widthIn: wIn, heightIn: entry.naturalHeight / ppi };
-  }, [uploadedPhoto?.calibration, photoReliefEntry]);
 
   // Redraw 2D blueprint whenever config, view mode, uploadedPhoto, or active 2D freehand stroke changes
   useEffect(() => {
@@ -959,11 +1230,9 @@ export function DesignStudio3D({
 
   const handlePhotoFileSelected = (file: File | null | undefined) => {
     if (!file) return;
-    // iPhone HEIC/HEIF photos cannot be decoded by browsers — say so plainly
-    // instead of failing later at decode.
     if (isHeicFile(file)) {
       setStatus({
-        text: `Cannot open "${file.name}": this browser cannot decode iPhone HEIC/HEIF photos. Export or share it as JPEG or PNG first (or set iPhone Camera > Formats to "Most Compatible").`,
+        text: 'HEIC / HEIF photos are not supported directly in standard web browsers. Export or save as JPG or PNG first.',
         kind: 'warn',
       });
       return;
@@ -1007,8 +1276,6 @@ export function DesignStudio3D({
         setUploadedPhoto((prev) => ({
           fileName: file.name,
           dataUrl: result,
-          // The as-uploaded photo: corner pins live in this photo's space.
-          // Straighten swaps dataUrl to the rectified image; this stays.
           originalDataUrl: result,
           deskew: null,
           reliefDepth: prev?.reliefDepth ?? 0.65,
@@ -1016,7 +1283,7 @@ export function DesignStudio3D({
           calibration: null,
         }));
         setStatus({
-          text: `Loaded "${file.name}" across 3D View, 2D Blueprint, and Isometric View. Open the 2D Blueprint tab to straighten it before measuring.`,
+          text: `Loaded "${file.name}" (Uncalibrated) across 3D View, 2D Blueprint, Photo Deskew, and Isometric View.`,
           kind: 'ok',
         });
       };
@@ -1031,6 +1298,228 @@ export function DesignStudio3D({
     reader.readAsDataURL(file);
   };
 
+  const selectPortfolioStageBackground = (entry: PortfolioPhotoEntry) => {
+    setStageBackdropUrl(entry.url);
+    setStageBackdropLabel(entry.pieceName);
+    setStageBackdropMode('photo');
+    setStageBackdropOrigin('portfolio');
+    setCameraError('');
+    setStatus({
+      text: entry.isOptionalDiagram
+        ? `Set portal background to ${entry.pieceName} (Design diagram — not a photo).`
+        : `Set portal background to ${entry.pieceName}. Adjust Backdrop Dim (%) if needed so the 3D model stays clear.`,
+      kind: 'ok',
+    });
+  };
+
+  const handleStagePhotoUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (isHeicFile(file)) {
+      setStatus({
+        text: 'HEIC / HEIF site photos cannot be decoded directly by standard browsers. Convert to JPG or PNG first.',
+        kind: 'warn',
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      if (!res.startsWith('data:image/')) return;
+      const probe = new Image();
+      probe.onload = () => {
+        if (probe.naturalWidth <= 0 || probe.naturalHeight <= 0) {
+          setStatus({
+            text: 'The uploaded image appears empty or unreadable.',
+            kind: 'warn',
+          });
+          return;
+        }
+        setDeviceSlotBackdrop({ url: res, fileName: file.name });
+        setUploadedPhoto((prev) => ({
+          fileName: file.name,
+          dataUrl: res,
+          originalDataUrl: res,
+          deskew: null,
+          reliefDepth: prev?.reliefDepth ?? 0.65,
+          dimensions: [],
+          calibration: null,
+        }));
+        const portfolioAlreadyActive =
+          stageBackdropOrigin === 'portfolio' &&
+          stageBackdropMode === 'photo' &&
+          Boolean(stageBackdropUrl);
+        if (!portfolioAlreadyActive) {
+          setStageBackdropUrl(res);
+          setStageBackdropLabel(file.name);
+          setStageBackdropMode('photo');
+          setStageBackdropOrigin('device-upload');
+          setCameraError('');
+          setStatus({
+            text: `Loaded "${file.name}" into Blank Insert Slot & active portal background. Straighten & Calibrate are ready in Photo Deskew and 2D Blueprint.`,
+            kind: 'ok',
+          });
+        } else {
+          setStatus({
+            text: `Added "${file.name}" to Blank Insert Slot & Photo Deskew/Calibrate — your picked portfolio background stayed active. Click "Use on Stage" in the slot to switch.`,
+            kind: 'ok',
+          });
+        }
+      };
+      probe.onerror = () => {
+        setStatus({
+          text: 'Could not decode that image file — try a standard JPG, PNG, or WebP photo.',
+          kind: 'warn',
+        });
+      };
+      probe.src = res;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleStartLiveCamera = async () => {
+    setCameraError('');
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const msg = 'Camera not available';
+      setCameraError(msg);
+      setStatus({ text: msg, kind: 'warn' });
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment' },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      setStageBackdropMode('camera');
+      setStageBackdropOrigin('camera');
+      setStageBackdropLabel('Live device camera');
+      requestAnimationFrame(() => {
+        if (stageVideoRef.current) {
+          stageVideoRef.current.srcObject = stream;
+          void stageVideoRef.current.play().catch(() => {});
+        }
+      });
+      setStatus({
+        text: 'Live camera backdrop active behind transparent 3D ironwork.',
+        kind: 'ok',
+      });
+    } catch {
+      const msg = 'Camera not available';
+      setCameraError(msg);
+      setStatus({ text: msg, kind: 'warn' });
+    }
+  };
+
+  const handleStopLiveCamera = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    if (stageBackdropUrl) {
+      setStageBackdropMode('photo');
+      setStageBackdropOrigin(
+        deviceSlotBackdrop && stageBackdropUrl === deviceSlotBackdrop.url
+          ? 'device-upload'
+          : 'portfolio',
+      );
+    } else {
+      setStageBackdropMode('courtyard');
+      setStageBackdropOrigin('courtyard');
+    }
+  };
+
+  const handleArtPortalUpload = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (isHeicFile(file)) {
+      setStatus({
+        text: 'HEIC images must be converted to JPG/PNG/SVG for the plasma cutout & art-insert panel.',
+        kind: 'warn',
+      });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      if (!res.startsWith('data:image/')) return;
+      setArtPortalImgUrl(res);
+      setArtPortalFileName(file.name);
+      setArtPortalEnabled(true);
+      setStatus({
+        text: `Loaded "${file.name}" into Art-Insert Panel (${artPortalMode === 'plasma_cut' ? 'Plasma Cutout' : artPortalMode === 'relief' ? '3D Relief' : 'Infill Face'}).`,
+        kind: 'ok',
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSelectPortfolioEntry = async (entry: PortfolioPhotoEntry) => {
+    const target = portfolioModalTarget;
+    if (!target) return;
+    if (target === 'stage-backdrop') {
+      selectPortfolioStageBackground(entry);
+      setPortfolioModalTarget(null);
+      return;
+    }
+
+    setPortfolioBusyId(entry.id);
+    try {
+      const { dataUrl, fileName } = await loadPortfolioEntryAsDataUrl(entry);
+      const blob = await (await fetch(dataUrl)).blob();
+      if (target === 'relief' || target === 'deskew') {
+        setUploadedPhoto((prev) => ({
+          fileName: `${entry.pieceName} (${fileName})`,
+          dataUrl,
+          originalDataUrl: dataUrl,
+          deskew: null,
+          reliefDepth: prev?.reliefDepth ?? 0.65,
+          dimensions: [],
+          calibration: null,
+        }));
+        setStatus({
+          text: `Loaded "${entry.pieceName}" from Ray's Portfolio (Uncalibrated — drag corner pins to deskew or tap 2 scale points).`,
+          kind: 'ok',
+        });
+      } else if (target === 'sign-picture') {
+        const fileObj = new File([blob], fileName, {
+          type: blob.type || 'image/png',
+        });
+        const parsed = await processSignPictureFile(fileObj);
+        setConfig((prev) => ({ ...prev, signPicture: parsed }));
+        setStatus({
+          text: `Loaded "${entry.pieceName}" from portfolio onto Sign Frame face.`,
+          kind: 'ok',
+        });
+      } else if (target === 'sample-art') {
+        setArtPortalImgUrl(dataUrl);
+        setArtPortalFileName(entry.pieceName);
+        setArtPortalEnabled(true);
+        const fileObj = new File([blob], fileName, {
+          type: blob.type || 'image/png',
+        });
+        const parsed = await processUploadedStudioFile(fileObj);
+        setConfig((prev) => ({ ...prev, sampleArt: parsed }));
+        setSampleArtSize(blob.size);
+        setFabIntent('cut');
+        setStatus({
+          text: `Loaded "${entry.pieceName}" from portfolio into Art-Insert Panel & Sample Art cutout.`,
+          kind: 'ok',
+        });
+      }
+      setPortfolioModalTarget(null);
+    } catch {
+      setStatus({
+        text: `Could not load "${entry.pieceName}" image bytes in browser.`,
+        kind: 'warn',
+      });
+    } finally {
+      setPortfolioBusyId(null);
+    }
+  };
+
   const handlePhotoInputChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1043,12 +1532,10 @@ export function DesignStudio3D({
     setPendingCalStart(null);
     setDraftCalSpan(null);
     setSelectedPhotoDimId(null);
-    setDeskewPins(null);
-    setDeskewError(null);
     setStatus({
       text: config.hasPiece
-        ? 'Removed uploaded photo and restored your configured piece in 3D, 2D Blueprint, and Isometric View.'
-        : 'Removed uploaded photo and returned to empty space in 3D, 2D Blueprint, and Isometric View.',
+        ? 'Removed uploaded photo and restored your configured piece in 3D, 2D Blueprint, Photo Deskew, and Isometric View.'
+        : 'Removed uploaded photo and returned to empty space in 3D, 2D Blueprint, Photo Deskew, and Isometric View.',
       kind: 'ok',
     });
   };
@@ -1439,152 +1926,6 @@ export function DesignStudio3D({
     });
   };
 
-  // Photo deskew (Priority 1): true 4-point homography on the ORIGINAL
-  // photo. The rectified image becomes the working photo, so the 3D relief,
-  // the 2D Blueprint and the existing two-point calibration all run on the
-  // straightened image. Dimensions and scale measured on the distorted photo
-  // are cleared — they belong to the old geometry.
-  const handleStraightenPhoto = () => {
-    const original = uploadedPhoto?.originalDataUrl;
-    if (!uploadedPhoto || !original || !deskewPins) return;
-    if (!isConvexQuad(deskewPins)) {
-      setDeskewError(
-        'The 4 corner pins are crossed or lined up. Place pins 1–4 in order around a rectangle (top-left, top-right, bottom-right, bottom-left).',
-      );
-      return;
-    }
-    setDeskewBusy(true);
-    setDeskewError(null);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const quad = deskewPins.map((p) => ({
-          x: p.x * img.naturalWidth,
-          y: p.y * img.naturalHeight,
-        })) as [Point2D, Point2D, Point2D, Point2D];
-        const result = rectifyImage(img, quad, {
-          maxOutputDimension: 1600,
-          preserveFullScene: true,
-        });
-        const out = document.createElement('canvas');
-        out.width = result.width;
-        out.height = result.height;
-        const ctx = out.getContext('2d');
-        if (!ctx) throw new Error('Browser could not create a 2D canvas context.');
-        ctx.putImageData(result.imageData, 0, 0);
-        const rectifiedDataUrl = out.toDataURL('image/png');
-        setUploadedPhoto((prev) =>
-          prev
-            ? {
-                ...prev,
-                dataUrl: rectifiedDataUrl,
-                dimensions: [],
-                calibration: null,
-                deskew: {
-                  pins: deskewPins,
-                  rectifiedWidthPx: result.width,
-                  rectifiedHeightPx: result.height,
-                },
-              }
-            : prev,
-        );
-        setPendingDimStart(null);
-        setPendingCalStart(null);
-        setDraftCalSpan(null);
-        setSelectedPhotoDimId(null);
-        setStatus({
-          text: `Photo straightened (${result.width} × ${result.height} px). Tap two points on the straightened photo to set the scale.`,
-          kind: 'ok',
-        });
-      } catch (err) {
-        setDeskewError(
-          err instanceof Error
-            ? err.message
-            : 'Perspective straightening failed — check the corner pins form a rectangle.',
-        );
-      } finally {
-        setDeskewBusy(false);
-      }
-    };
-    img.onerror = () => {
-      setDeskewBusy(false);
-      setDeskewError('Could not re-open the original photo to straighten it.');
-    };
-    img.src = original;
-  };
-
-  // Back to the as-uploaded photo: pins return to the corners, dimensions
-  // and scale are cleared (they belonged to the straightened geometry).
-  const handleUndoStraighten = () => {
-    setUploadedPhoto((prev) =>
-      prev && prev.originalDataUrl
-        ? {
-            ...prev,
-            dataUrl: prev.originalDataUrl,
-            dimensions: [],
-            calibration: null,
-            deskew: null,
-          }
-        : prev,
-    );
-    setDeskewPins(CORNER_PINS);
-    setPendingDimStart(null);
-    setPendingCalStart(null);
-    setDraftCalSpan(null);
-    setSelectedPhotoDimId(null);
-    setDeskewError(null);
-    setStatus({
-      text: 'Back to the original photo — straightening cleared. Place the pins and straighten again when ready.',
-      kind: 'ok',
-    });
-  };
-
-  const getDeskewPinCoords = (
-    clientX: number,
-    clientY: number,
-  ): Point2D | null => {
-    const img = deskewImgRef.current;
-    if (!img) return null;
-    const rect = img.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    return {
-      x: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
-      y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
-    };
-  };
-
-  const startDeskewPinDrag = (
-    idx: number,
-    e: ReactPointerEvent<HTMLButtonElement>,
-  ) => {
-    e.preventDefault();
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    deskewDragRef.current = idx;
-  };
-
-  const moveDeskewPinDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
-    const idx = deskewDragRef.current;
-    if (idx === null || !deskewPins) return;
-    const pt = getDeskewPinCoords(e.clientX, e.clientY);
-    if (!pt) return;
-    setDeskewPins((prev) => {
-      if (!prev) return prev;
-      const next: [Point2D, Point2D, Point2D, Point2D] = [...prev] as [
-        Point2D,
-        Point2D,
-        Point2D,
-        Point2D,
-      ];
-      next[idx] = pt;
-      return next;
-    });
-  };
-
-  const endDeskewPinDrag = () => {
-    deskewDragRef.current = null;
-  };
-
   const startPhotoHandleDrag = (
     kind: 'p1' | 'p2' | 'move',
     dim: PhotoDimension,
@@ -1933,22 +2274,96 @@ export function DesignStudio3D({
       });
       return;
     }
-    if (config.freeDrawStrokes3D.length > 0) {
+    const hasStageComposite =
+      config.freeDrawStrokes3D.length > 0 ||
+      stageBackdropMode === 'photo' ||
+      stageBackdropMode === 'camera' ||
+      leftPierMaskPct > 0 ||
+      rightPierMaskPct > 0;
+    if (hasStageComposite) {
       try {
         const url = URL.createObjectURL(blob);
-        const img = new Image();
+        const fgImg = new Image();
         await new Promise<void>((resolve, reject) => {
-          img.onload = () => resolve();
-          img.onerror = () => reject(new Error('load failed'));
-          img.src = url;
+          fgImg.onload = () => resolve();
+          fgImg.onerror = () => reject(new Error('load failed'));
+          fgImg.src = url;
         });
         const comp = document.createElement('canvas');
-        comp.width = img.naturalWidth || 1280;
-        comp.height = img.naturalHeight || 720;
+        comp.width = fgImg.naturalWidth || 1280;
+        comp.height = fgImg.naturalHeight || 720;
         const cctx = comp.getContext('2d');
         if (cctx) {
-          cctx.drawImage(img, 0, 0, comp.width, comp.height);
-          drawFreeStrokesOverlay(cctx, config.freeDrawStrokes3D, comp.width, comp.height);
+          cctx.fillStyle = '#0e0e10';
+          cctx.fillRect(0, 0, comp.width, comp.height);
+
+          if (stageBackdropMode === 'photo' && stageBackdropUrl) {
+            const bgImg = new Image();
+            await new Promise<void>((res) => {
+              bgImg.onload = () => res();
+              bgImg.onerror = () => res();
+              bgImg.src = stageBackdropUrl;
+            });
+            if (bgImg.naturalWidth > 0 && bgImg.naturalHeight > 0) {
+              const s = Math.min(
+                comp.width / bgImg.naturalWidth,
+                comp.height / bgImg.naturalHeight,
+              );
+              const dw = bgImg.naturalWidth * s;
+              const dh = bgImg.naturalHeight * s;
+              cctx.drawImage(
+                bgImg,
+                (comp.width - dw) / 2,
+                (comp.height - dh) / 2,
+                dw,
+                dh,
+              );
+            }
+          } else if (
+            stageBackdropMode === 'camera' &&
+            stageVideoRef.current &&
+            stageVideoRef.current.videoWidth > 0
+          ) {
+            const vid = stageVideoRef.current;
+            const s = Math.min(
+              comp.width / vid.videoWidth,
+              comp.height / vid.videoHeight,
+            );
+            const dw = vid.videoWidth * s;
+            const dh = vid.videoHeight * s;
+            cctx.drawImage(
+              vid,
+              (comp.width - dw) / 2,
+              (comp.height - dh) / 2,
+              dw,
+              dh,
+            );
+          }
+
+          if (
+            (stageBackdropMode === 'photo' || stageBackdropMode === 'camera') &&
+            stageBackdropDim > 0
+          ) {
+            cctx.fillStyle = `rgba(0,0,0,${Math.min(0.85, stageBackdropDim / 100)})`;
+            cctx.fillRect(0, 0, comp.width, comp.height);
+          }
+
+          cctx.drawImage(fgImg, 0, 0, comp.width, comp.height);
+
+          if (leftPierMaskPct > 0) {
+            cctx.fillStyle = '#0c0d10';
+            cctx.fillRect(0, 0, (comp.width * leftPierMaskPct) / 100, comp.height);
+          }
+          if (rightPierMaskPct > 0) {
+            const rw = (comp.width * rightPierMaskPct) / 100;
+            cctx.fillStyle = '#0c0d10';
+            cctx.fillRect(comp.width - rw, 0, rw, comp.height);
+          }
+
+          if (config.freeDrawStrokes3D.length > 0) {
+            drawFreeStrokesOverlay(cctx, config.freeDrawStrokes3D, comp.width, comp.height);
+          }
+
           URL.revokeObjectURL(url);
           const mergedBlob = await new Promise<Blob | null>((res) =>
             comp.toBlob(res, 'image/png'),
@@ -1956,7 +2371,7 @@ export function DesignStudio3D({
           if (mergedBlob) {
             downloadBlob(mergedBlob, 'rays-ironworks-design.png');
             setStatus({
-              text: 'Still image saved (PNG) with 3D model and your free-draw sketch.',
+              text: 'Still image saved (PNG) composited with active stage background, masks, and 3D model.',
               kind: 'ok',
             });
             return;
@@ -2313,22 +2728,44 @@ export function DesignStudio3D({
   };
 
   return (
-    <div className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-4 sm:p-6 mt-7">
-      {/* AEROFORGE-STYLE TWO-ROW COMMAND SHELL — every studio function one tap away, plain-verb labels, no hidden menus */}
-      <div className="-mx-4 sm:-mx-6 -mt-4 sm:-mt-6 bg-[#101012] border-b-2 border-[#c9883d] rounded-t-xl overflow-hidden">
+    <div className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-4 sm:p-6 mt-7 relative">
+      {/* Slim Floating "Show menus" restore pill when retracted on non-canvas panes (Deskew / Submittal) */}
+      {menusHidden && (isDeskewView || isSubmittalView) && (
+        <button
+          type="button"
+          onClick={() => setMenusHidden(false)}
+          aria-label="Show menus (or press H)"
+          title="Show menus and docks (Shortcut: H)"
+          className="no-print pointer-events-auto sticky top-3 left-3 z-[60] mb-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#e8a317] hover:bg-[#f5b93a] text-[#141210] font-bold text-xs shadow-lg border border-[#141210]/40 cursor-pointer"
+        >
+          <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>Show menus</span>
+          <span className="px-1.5 py-0.5 rounded bg-[#141210]/15 font-mono text-[10px]">
+            H
+          </span>
+        </button>
+      )}
+
+      {/* AEROFORGE-STYLE TWO-ROW COMMAND SHELL — Collapses smoothly upward via "Hide menus" or H key without unmounting 3D scene */}
+      <div
+        className={`no-print -mx-4 sm:-mx-6 -mt-4 sm:-mt-6 bg-[#101012] border-[#c9883d] rounded-t-xl transition-all duration-200 ${
+          menusHidden
+            ? 'max-h-0 opacity-0 overflow-hidden border-b-0 pointer-events-none'
+            : 'border-b-2 opacity-100'
+        }`}
+      >
         {/* ROW 1: Top Menu Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 border-b border-[#2a2a2e]">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="px-2.5 py-1 rounded-md bg-[#c9883d] text-[#141210] font-bold text-xs tracking-[0.04em] whitespace-nowrap">
-              RAY'S IRONWORKS · DESIGN STUDIO
+              RAY&apos;S IRONWORKS · STUDIO NEXT
             </span>
             <div>
               <h3 className="text-lg sm:text-xl text-[#f2efe8] m-0 leading-tight">
-                Design Studio — drag to rotate
+                Design Studio — Live 3D Portal &amp; Fabrication CAD
               </h3>
               <p className="text-[11px] text-[#a8a29a] m-0">
-                Every control one tap away — no hidden menus · Configure,
-                draw, export, quote
+                Every control one tap away · Configure, stage on site photo, deskew, export &amp; submittal
               </p>
             </div>
           </div>
@@ -2338,7 +2775,7 @@ export function DesignStudio3D({
             <button
               type="button"
               onClick={handleLoadSampleGate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#c9883d] bg-[#1c1a16] hover:bg-[#c9883d] hover:text-[#141210] text-[#e8a317] font-semibold text-xs sm:text-sm transition-colors cursor-pointer shadow-sm whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#c9883d] bg-[#1c1a16] hover:bg-[#c9883d] hover:text-[#141210] text-[#e8a317] font-semibold text-xs transition-colors cursor-pointer shadow-sm whitespace-nowrap"
               title="Load default 10 ft x 6 ft gate in 3D, 2D Blueprint, and Isometric views"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2348,7 +2785,7 @@ export function DesignStudio3D({
               <button
                 type="button"
                 onClick={handleClearToEmptySpace}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3a3a40] bg-[#141416] hover:border-[#f87171] hover:text-[#fca5a5] text-[#cfc9bf] font-medium text-xs sm:text-sm transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3a3a40] bg-[#141416] hover:border-[#f87171] hover:text-[#fca5a5] text-[#cfc9bf] font-medium text-xs transition-colors cursor-pointer whitespace-nowrap"
                 title="Clear piece and start with empty space in all views"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2356,17 +2793,106 @@ export function DesignStudio3D({
               </button>
             )}
             <span
-              className="inline-flex items-center px-3 py-2 rounded-lg border border-dashed border-[#e8a317]/70 bg-[#1c1a16] text-[#e8a317] text-xs sm:text-sm font-semibold whitespace-nowrap tabular-nums"
+              className="inline-flex items-center px-3 py-2 rounded-lg border border-dashed border-[#e8a317]/70 bg-[#1c1a16] text-[#e8a317] text-xs font-semibold whitespace-nowrap tabular-nums"
               title="Current piece and size"
             >
               {config.hasPiece
                 ? `${PIECES[config.piece].label} · ${formatFeetInches(config.width)} × ${formatFeetInches(config.height)}`
                 : 'Empty workspace'}
             </span>
+            <button
+              type="button"
+              onClick={() => setMenusHidden(true)}
+              aria-label="Hide menus (shortcut H)"
+              title="Retract nav bars and docks so the 3D viewport expands (Shortcut: H)"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#3a3a40] bg-[#18181b] hover:border-[#e8a317] text-[#f2efe8] font-semibold text-xs cursor-pointer whitespace-nowrap"
+            >
+              <EyeOff className="w-3.5 h-3.5 text-[#e8a317]" aria-hidden="true" />
+              Hide menus
+              <span className="px-1 py-0.5 rounded bg-[#27272a] font-mono text-[10px] text-[#cfc9bf]">
+                H
+              </span>
+            </button>
           </div>
         </div>
 
-        {/* ROW 2: Second-Row Workspace Tabs */}
+        {/* Live Engineering Telemetry Strip (Prototype Row 2 Telemetry) */}
+        <div className="flex flex-wrap items-center gap-3 px-4 sm:px-6 py-2 bg-[#141418] border-b border-[#2a2a2e] text-xs">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] uppercase tracking-[0.06em] text-[#a8a29a] font-semibold">
+              Swing Test
+            </span>
+            <input
+              type="range"
+              aria-label="Gate leaf swing test angle"
+              min={0}
+              max={110}
+              step={1}
+              value={swingDeg}
+              onChange={(e) => setSwingDeg(+e.target.value)}
+              className="w-24 accent-[#e8a317] cursor-pointer"
+            />
+            <span className="tabular-nums font-semibold text-[#e8a317] w-9">
+              {swingDeg}°
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] uppercase tracking-[0.06em] text-[#a8a29a] font-semibold">
+              Explode
+            </span>
+            <input
+              type="range"
+              aria-label="Explode assembly view"
+              min={0}
+              max={100}
+              step={1}
+              value={explodePct}
+              onChange={(e) => setExplodePct(+e.target.value)}
+              className="w-24 accent-[#e8a317] cursor-pointer"
+            />
+            <span className="tabular-nums font-semibold text-[#e8a317] w-9">
+              {explodePct}%
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 ml-auto text-[11px] tabular-nums">
+            <span className="px-2 py-0.5 rounded bg-[#18181b] border border-[#2a2a2e] text-[#e2ded5]">
+              Steel est. <strong>{Math.round(engMetrics.totalWtLbs)} lbs</strong> (Leaf ~
+              {Math.round(engMetrics.perLeafWtLbs)} lbs)
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-semibold ${
+                engMetrics.ircPass
+                  ? 'bg-[#052e16] border-[#166534] text-[#86efac]'
+                  : 'bg-[#451a03] border-[#b45309] text-[#fcd34d]'
+              }`}
+              title="Concept estimate based on configurable bar spacing"
+            >
+              IRC 4&Prime; Gap est.:{' '}
+              {picketStats.supportsPickets
+                ? `${engMetrics.picketClearGapIn.toFixed(2)}" ${engMetrics.ircPass ? 'PASS' : 'CHECK'}`
+                : 'N/A'}
+            </span>
+            <span className="px-2 py-0.5 rounded bg-[#18181b] border border-[#2a2a2e] text-[#7dd3fc]">
+              Hinge est.:{' '}
+              {engMetrics.perLeafWtLbs > 180 ? 'Heavy-Duty Weld-On' : 'Standard Barrel'}
+            </span>
+            {artPortalEnabled && (
+              <span
+                className={`px-2 py-0.5 rounded border font-semibold ${
+                  artPortalThinWarn
+                    ? 'bg-[#451a03] border-[#f59e0b] text-[#fcd34d]'
+                    : 'bg-[#0c1c30] border-[#38bdf8]/50 text-[#7dd3fc]'
+                }`}
+              >
+                Plasma Web: {artPortalThinWarn ? 'Thin Web Alert' : 'OK'}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* ROW 2: Primary 3 Panes + All Studio Workspace Tabs */}
         <nav
           className="flex gap-2 overflow-x-auto px-4 sm:px-6 py-2"
           role="tablist"
@@ -2383,7 +2909,35 @@ export function DesignStudio3D({
                 : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
             }`}
           >
-            3D View
+            3D Live Portal
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioTab === 'deskew'}
+            onClick={() => setStudioTab('deskew')}
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              studioTab === 'deskew'
+                ? 'bg-[#38bdf8] text-[#091526] border-[#38bdf8] font-semibold'
+                : 'bg-[#141416] text-[#7dd3fc] border-[#38bdf8]/40 hover:border-[#38bdf8] hover:text-white'
+            }`}
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+            Photo Deskew &amp; Calibrate
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioTab === 'submittal'}
+            onClick={() => setStudioTab('submittal')}
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              studioTab === 'submittal'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#e8a317] border-[#c9883d]/45 hover:border-[#e8a317]'
+            }`}
+          >
+            <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+            Technical Drawings &amp; Spec
           </button>
           <button
             type="button"
@@ -2482,105 +3036,107 @@ export function DesignStudio3D({
             <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
             Drawings
           </button>
-          <button
-            type="button"
-            disabled
-            aria-disabled="true"
-            title="Section cut needs a clipping-plane build in the 3D scene — not yet working."
-            className="inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border border-dashed border-[#4a4a52] bg-[#141416] text-[#8a8f98] cursor-not-allowed whitespace-nowrap"
-          >
-            <Layers className="w-3.5 h-3.5" aria-hidden="true" />
-            Section cut
-            <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-[#7f1d1d] text-[#fecaca] font-bold normal-case tracking-normal">
-              NOT YET WORKING
-            </span>
-          </button>
         </nav>
       </div>
 
       {/* Studio intro — plain description under the shell */}
-      <p className="text-sm sm:text-base text-[#cfc9bf] mt-4 mb-0 max-w-2xl">
-        Configure a gate, railing, sculpture base, sign frame, or patio
-        cover frame. Tap directly on parts of the 3D piece to color
-        specific areas, upload sample art for browser relief/cut outlines,
-        check the 2D Blueprint, or export DXF, STL, Blueprint PNG, Still PNG,
-        or Turntable Video.
-      </p>
+      {!menusHidden && (
+        <p className="no-print text-sm sm:text-base text-[#cfc9bf] mt-4 mb-0 max-w-3xl">
+          Configure a gate, railing, sculpture base, sign frame, or patio cover frame. Stage your piece over a site photo, live camera, or any of Ray&apos;s 23 real portfolio photos, test gate leaf swing, run 4-point perspective deskew before scale calibration, or export DXF, STL, PDF cut sheets, and printable multi-model shop drawings.
+        </p>
+      )}
 
-      {/* Piece Type Selector Bar — Load sample gate / Empty space live in the Row 1 action strip above */}
-      <div className="flex flex-wrap items-center justify-between gap-3 py-4 border-b border-[#2a2a2e]">
+      {/* Piece Type Selector Bar */}
+      {!menusHidden && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-3 py-4 border-b border-[#2a2a2e]">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="tablist"
+            aria-label="Piece type"
+          >
+            {PIECE_ORDER.map((key) => {
+              const active = Boolean(config.hasPiece && config.piece === key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handlePieceChange(key)}
+                  className={`font-display uppercase tracking-[0.06em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                      : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
+                  }`}
+                >
+                  {PIECES[key].label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Technical Drawing Bar — Placed Directly Under Piece-Type Selector Bar */}
+      {!menusHidden && (
         <div
-          className="flex flex-wrap items-center gap-2"
+          className="no-print flex flex-wrap items-center justify-between gap-2 py-3 border-b border-[#2a2a2e]"
           role="tablist"
-          aria-label="Piece type"
+          aria-label="Technical Drawing sheet"
         >
-          {PIECE_ORDER.map((key) => {
-            const active = Boolean(config.hasPiece && config.piece === key);
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => handlePieceChange(key)}
-                className={`font-display uppercase tracking-[0.06em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
-                    : 'bg-[#141416] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60 hover:text-[#f2efe8]'
-                }`}
-              >
-                {PIECES[key].label}
-              </button>
-            );
-          })}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={studioTab === 'technical'}
+              onClick={() =>
+                setStudioTab((cur) => (cur === 'technical' ? '3d' : 'technical'))
+              }
+              className={`inline-flex items-center gap-2 font-display uppercase tracking-[0.08em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                studioTab === 'technical'
+                  ? 'bg-[#e8a317] text-[#141210] border-[#e8a317] font-bold'
+                  : 'bg-[#141416] text-[#e8a317] border-[#c9883d]/60 hover:border-[#e8a317]'
+              }`}
+            >
+              <Ruler className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Technical Drawing
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setStudioTab((cur) => (cur === 'submittal' ? '3d' : 'submittal'))
+              }
+              className={`inline-flex items-center gap-2 font-display uppercase tracking-[0.08em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                studioTab === 'submittal'
+                  ? 'bg-[#38bdf8] text-[#091526] border-[#38bdf8] font-bold'
+                  : 'bg-[#141416] text-[#7dd3fc] border-[#38bdf8]/40 hover:border-[#38bdf8]'
+              }`}
+            >
+              <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Printable Multi-Model Spec Sheet
+            </button>
+            <span className="text-xs text-[#a8a29a] tabular-nums">
+              Live Front Elevation · {formatFeetInches(config.width)} ×{' '}
+              {formatFeetInches(config.height)}
+              {picketStats.supportsPickets
+                ? ` · ${picketStats.totalPickets} pickets @ ${config.picketSpacing}" O.C.`
+                : ''}
+              {picketStats.totalAccents > 0
+                ? ` · Knuckles: ${picketStats.accentCounts.knuckle}, Emblems: ${picketStats.accentCounts.emblem}, Leaves: ${picketStats.accentCounts.leaf}`
+                : ''}
+            </span>
+          </div>
+          {(studioTab === 'technical' || studioTab === 'deskew' || studioTab === 'submittal') && (
+            <button
+              type="button"
+              onClick={() => setStudioTab('3d')}
+              className="text-xs text-[#cfc9bf] hover:text-[#e8a317] px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#141416] cursor-pointer"
+            >
+              Back to 3D Live Portal
+            </button>
+          )}
         </div>
-
-      </div>
-
-      {/* NEW Technical Drawing Tab — Placed Directly Under Piece-Type Selector Bar */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 py-3 border-b border-[#2a2a2e]"
-        role="tablist"
-        aria-label="Technical Drawing sheet"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={studioTab === 'technical'}
-            onClick={() =>
-              setStudioTab((cur) => (cur === 'technical' ? '3d' : 'technical'))
-            }
-            className={`inline-flex items-center gap-2 font-display uppercase tracking-[0.08em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-              studioTab === 'technical'
-                ? 'bg-[#e8a317] text-[#141210] border-[#e8a317] font-bold'
-                : 'bg-[#141416] text-[#e8a317] border-[#c9883d]/60 hover:border-[#e8a317]'
-            }`}
-          >
-            <Ruler className="w-4 h-4 shrink-0" aria-hidden="true" />
-            Technical Drawing
-          </button>
-          <span className="text-xs text-[#a8a29a] tabular-nums">
-            Live Front Elevation · {formatFeetInches(config.width)} ×{' '}
-            {formatFeetInches(config.height)}
-            {picketStats.supportsPickets
-              ? ` · ${picketStats.totalPickets} pickets @ ${config.picketSpacing}" O.C.`
-              : ''}
-            {picketStats.totalAccents > 0
-              ? ` · Knuckles: ${picketStats.accentCounts.knuckle}, Emblems: ${picketStats.accentCounts.emblem}, Leaves: ${picketStats.accentCounts.leaf}`
-              : ''}
-          </span>
-        </div>
-        {studioTab === 'technical' && (
-          <button
-            type="button"
-            onClick={() => setStudioTab('3d')}
-            className="text-xs text-[#cfc9bf] hover:text-[#e8a317] px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#141416] cursor-pointer"
-          >
-            Back to 3D View
-          </button>
-        )}
-      </div>
+      )}
 
       {/* Incoming Shared Cut File Banner when opened via #cut= link */}
       {initialCutShare && !sharedBannerDismissed && (
@@ -2661,6 +3217,14 @@ export function DesignStudio3D({
             >
               <Upload className="w-4 h-4" aria-hidden="true" />
               {uploadingSampleArt ? 'Processing…' : 'Upload sample art'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPortfolioModalTarget('sample-art')}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#38bdf8]/50 bg-[#0d1829] hover:border-[#38bdf8] text-xs sm:text-sm font-semibold text-[#7dd3fc] cursor-pointer"
+            >
+              <FolderOpen className="w-4 h-4" aria-hidden="true" />
+              Choose from my portfolio
             </button>
             {config.sampleArt && (
               <button
@@ -3763,6 +4327,14 @@ export function DesignStudio3D({
                       ? 'Loading…'
                       : 'Upload a design picture'}
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortfolioModalTarget('sign-picture')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-[#0d1829] border border-[#38bdf8]/50 text-xs font-semibold text-[#7dd3fc] hover:border-[#38bdf8] cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    Choose from my portfolio
+                  </button>
                   {config.signPicture && (
                     <button
                       type="button"
@@ -3882,8 +4454,8 @@ export function DesignStudio3D({
         </div>
       )}
 
-      {/* Technical Drawings Tab — the home-page drawings, now reachable from inside the studio; follows the piece, browsable across all five types */}
-      {studioTab === 'drawings' && (
+      {/* Technical Drawings Tab */}
+      {!menusHidden && studioTab === 'drawings' && (
         <TechnicalDrawings
           activeTab={studioDrawingTab}
           onChangeTab={setStudioDrawingTab}
@@ -3891,14 +4463,65 @@ export function DesignStudio3D({
         />
       )}
 
-      {/* Main 2-Column Studio Workbench */}
-      <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-6 pt-5 items-start">
+      {/* PANE 2: Photo Deskew & Scale Calibrate Workspace */}
+      {isDeskewView && (
+        <PhotoDeskewWorkspace
+          uploadedPhoto={uploadedPhoto}
+          onUploadFile={handlePhotoFileSelected}
+          onOpenPortfolioPicker={() => setPortfolioModalTarget('deskew')}
+          onUpdatePhoto={setUploadedPhoto}
+          onApplyOpeningToStudio={(wFt, hFt) => {
+            setConfig((prev) => ({
+              ...prev,
+              hasPiece: true,
+              width: Math.max(1, wFt),
+              height: Math.max(1, hFt),
+            }));
+            setStudioTab('3d');
+          }}
+          onStatusMessage={(text, kind) => setStatus({ text, kind })}
+        />
+      )}
+
+      {/* PANE 3: Printable Technical Drawings, Multi-Model Drafting & Submittal Spec Sheet */}
+      {isSubmittalView && (
+        <SubmittalDrawingSheet
+          config={config}
+          jobName={sheetJobName}
+          drawingNo={sheetDrawingNo}
+          revision={sheetRevision}
+          onJobNameChange={setSheetJobName}
+          onDrawingNoChange={setSheetDrawingNo}
+          onRevisionChange={setSheetRevision}
+          artMode={artPortalMode}
+          artThinWarning={artPortalThinWarn}
+          onDownloadDxf={handleDownloadDxf}
+          onDownloadPdfCutSheet={handleDownloadPdf}
+          extraModels={sheetExtraModels}
+          onAddExtraModel={(model) =>
+            setSheetExtraModels((prev) => [...prev, model])
+          }
+          onRemoveExtraModel={(id) =>
+            setSheetExtraModels((prev) => prev.filter((m) => m.id !== id))
+          }
+        />
+      )}
+
+      {/* Main 2-Column Studio Workbench (always mounted so Three.js scene & camera stay alive; expands to full width when menusHidden) */}
+      <div
+        className={`no-print grid gap-6 pt-5 items-start ${
+          menusHidden && is3DViewportActive
+            ? 'grid-cols-1'
+            : 'grid-cols-1 lg:grid-cols-[1.35fr_1fr]'
+        } ${isDeskewView || isSubmittalView ? 'hidden' : ''}`}
+      >
         {/* Left: Viewport + Mode Bar / Drawing / Accents + Export Choices */}
         <div className="flex flex-col gap-3">
-          {/* Upload a Photo to 3D Relief Control Bar (top of 3D VIEW tab, and visible across 2D & Isometric while active) */}
-          {(studioTab === '3d' ||
-            ((is3DViewportActive || is2DView || isIsoView) &&
-              uploadedPhoto)) && (
+          {/* Upload a Photo to 3D Relief Control Bar */}
+          {!menusHidden &&
+            (studioTab === '3d' ||
+              ((is3DViewportActive || is2DView || isIsoView) &&
+                uploadedPhoto)) && (
             <div className="bg-[#141416] border border-[#2a2a2e] rounded-lg p-3 space-y-2.5">
               <input
                 ref={photo3dInputRef}
@@ -3913,20 +4536,30 @@ export function DesignStudio3D({
                 <div className="flex flex-wrap items-center justify-between gap-2.5">
                   <div className="space-y-0.5">
                     <p className="text-xs font-semibold text-[#f2efe8] m-0">
-                      Preview your own photo in the 3D, 2D &amp; Isometric views
+                      Preview your own photo in 3D Relief, Photo Deskew, 2D &amp; Isometric
                     </p>
                     <p className="text-[11px] text-[#a8a29a] m-0">
-                      Stays in your browser — or drag &amp; drop a single photo onto the 3D view below.
+                      Stays in your browser — or drag &amp; drop a photo onto the 3D view below.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => photo3dInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#c9883d] hover:bg-[#e8a317] text-[#141210] font-bold text-xs cursor-pointer whitespace-nowrap transition-colors"
-                  >
-                    <ImagePlus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    Upload a photo
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => photo3dInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#c9883d] hover:bg-[#e8a317] text-[#141210] font-bold text-xs cursor-pointer whitespace-nowrap transition-colors"
+                    >
+                      <ImagePlus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      Upload a photo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPortfolioModalTarget('relief')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#38bdf8]/50 bg-[#0d1829] hover:border-[#38bdf8] text-[#7dd3fc] font-semibold text-xs cursor-pointer whitespace-nowrap"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Choose from my portfolio
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -3950,11 +4583,27 @@ export function DesignStudio3D({
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        onClick={() => setStudioTab('deskew')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#38bdf8]/60 bg-[#0d1829] hover:border-[#38bdf8] text-[#7dd3fc] font-semibold text-xs cursor-pointer whitespace-nowrap"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                        Deskew &amp; Calibrate
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPortfolioModalTarget('relief')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#38bdf8]/50 bg-[#0d1829] hover:border-[#38bdf8] text-[#7dd3fc] font-semibold text-xs cursor-pointer whitespace-nowrap"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        Portfolio
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => photo3dInputRef.current?.click()}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#c9883d]/70 bg-[#1c1a16] hover:border-[#e8a317] text-[#e8a317] font-semibold text-xs cursor-pointer whitespace-nowrap"
                       >
                         <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                        Upload a different photo
+                        Upload different
                       </button>
                       <button
                         type="button"
@@ -4000,125 +4649,21 @@ export function DesignStudio3D({
             </div>
           )}
 
+          {/* Step 1: Compact Photo Perspective Deskew BEFORE Two-Point Scale Calibration */}
+          {is2DView && uploadedPhoto && (
+            <PhotoDeskewWorkspace
+              compact
+              uploadedPhoto={uploadedPhoto}
+              onUploadFile={handlePhotoFileSelected}
+              onOpenPortfolioPicker={() => setPortfolioModalTarget('deskew')}
+              onUpdatePhoto={setUploadedPhoto}
+              onStatusMessage={(text, kind) => setStatus({ text, kind })}
+            />
+          )}
+
           {/* Dedicated 2D Photo Dimensioning & Scale Calibration Toolbar (2D Blueprint tab when photo is active) */}
           {is2DView && uploadedPhoto && (
             <div className="bg-[#141416] border border-[#c9883d]/50 rounded-lg p-3 space-y-2.5">
-              {/* Straighten photo (Priority 1): 4-point perspective fix BEFORE measuring */}
-              <div className="bg-[#101012] border border-[#c9883d]/40 rounded-lg p-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#e8a317]">
-                    Straighten photo — fix perspective before measuring
-                  </span>
-                  <span className="text-[11px] font-medium text-[#7dd3fc]">
-                    {uploadedPhoto.deskew
-                      ? `Straightened: ${uploadedPhoto.deskew.rectifiedWidthPx} × ${uploadedPhoto.deskew.rectifiedHeightPx} px`
-                      : 'Not straightened — original photo'}
-                    {deskewScaleReadout
-                      ? ` · ${deskewScaleReadout.ppi.toFixed(2)} px/in · photo ${deskewScaleReadout.widthIn.toFixed(2)} in wide (${Math.round(deskewScaleReadout.widthIn * 25.4)} mm)`
-                      : ''}
-                  </span>
-                </div>
-
-                <div
-                  className="relative w-full max-w-[520px] touch-none select-none"
-                  onPointerMove={moveDeskewPinDrag}
-                  onPointerUp={endDeskewPinDrag}
-                  onPointerLeave={endDeskewPinDrag}
-                >
-                  <img
-                    ref={deskewImgRef}
-                    src={uploadedPhoto.originalDataUrl ?? uploadedPhoto.dataUrl}
-                    alt="Original photo — drag the 4 corner pins onto a rectangle"
-                    className="block w-full h-auto"
-                    draggable={false}
-                  />
-                  {deskewPins && (
-                    <svg
-                      className="absolute inset-0 w-full h-full pointer-events-none"
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      aria-hidden="true"
-                    >
-                      <polygon
-                        points={deskewPins
-                          .map((p) => `${p.x * 100},${p.y * 100}`)
-                          .join(' ')}
-                        fill="rgba(232, 163, 23, 0.08)"
-                        stroke="#e8a317"
-                        strokeWidth="0.6"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    </svg>
-                  )}
-                  {deskewPins?.map((p, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      aria-label={`Corner pin ${idx + 1} (${['top-left', 'top-right', 'bottom-right', 'bottom-left'][idx]}) — drag onto a rectangle corner`}
-                      onPointerDown={(e) => startDeskewPinDrag(idx, e)}
-                      className="absolute w-6 h-6 -ml-0 -mt-0 rounded-sm bg-[#e8a317] text-[#141210] text-[11px] font-bold border border-[#fef3c7] cursor-grab active:cursor-grabbing flex items-center justify-center p-0"
-                      style={{
-                        left: `${p.x * 100}%`,
-                        top: `${p.y * 100}%`,
-                        transform: 'translate(-50%, -50%)',
-                      }}
-                    >
-                      {idx + 1}
-                    </button>
-                  ))}
-                </div>
-
-                <p className="text-[11px] text-[#a8a29a] m-0">
-                  Drag pins 1–4 onto the corners of something rectangular in
-                  the photo (a gate frame, a door, brick columns, a sheet of
-                  paper). Straighten first — then tap two points on the
-                  straightened photo to set the scale.
-                </p>
-
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    onClick={handleStraightenPhoto}
-                    disabled={deskewBusy || !deskewPins}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border border-[#c9883d] bg-[#c9883d] text-[#141210] hover:bg-[#e8a317] disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
-                  >
-                    <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
-                    {deskewBusy
-                      ? 'Straightening…'
-                      : uploadedPhoto.deskew
-                        ? 'Straighten again'
-                        : 'Straighten photo'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeskewPins(CORNER_PINS)}
-                    className="px-2.5 py-1.5 rounded text-xs border border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:border-[#c9883d]/60 cursor-pointer"
-                  >
-                    Reset pins to corners
-                  </button>
-                  {uploadedPhoto.deskew && (
-                    <button
-                      type="button"
-                      onClick={handleUndoStraighten}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs border border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:text-[#f87171] cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                      Back to original photo
-                    </button>
-                  )}
-                </div>
-
-                {deskewError && (
-                  <p className="text-[11px] text-[#fca5a5] m-0" role="alert">
-                    {deskewError}
-                  </p>
-                )}
-                <p className="text-[11px] text-[#a8a29a] m-0">
-                  A straightened photo is a corrected photo, not a measured
-                  drawing. Nothing here is labeled shop-ready.
-                </p>
-              </div>
-
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
                   className="inline-flex flex-wrap gap-1.5"
@@ -4270,34 +4815,6 @@ export function DesignStudio3D({
                   >
                     Cancel
                   </button>
-                  <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#38bdf8]/30">
-                    <span className="text-[11px] text-[#bae6fd]">
-                      One-tap known length:
-                    </span>
-                    {SCALE_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          const formatted = Number.isInteger(preset.lengthIn)
-                            ? String(preset.lengthIn)
-                            : preset.lengthIn.toFixed(3);
-                          setCalLengthInput(formatted);
-                          setCalUnitInput('in');
-                          setCalFeatureInput(preset.label);
-                        }}
-                        title={`${preset.label} — ${preset.note}`}
-                        className="px-2 py-1 rounded text-[11px] border border-[#38bdf8]/45 bg-[#0a1426] text-[#bae6fd] hover:border-[#38bdf8] cursor-pointer"
-                      >
-                        {preset.shortLabel}
-                        <span className="text-[#7dd3fc]">
-                          {preset.category === 'ray-default'
-                            ? " · Ray's"
-                            : ' · Standard size'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
                 </div>
               )}
 
@@ -4608,13 +5125,55 @@ export function DesignStudio3D({
                 : 'border-[#2a2a2e]'
             }`}
           >
+            {is3DViewportActive && !webglFailed && stageBackdropMode === 'photo' && stageBackdropUrl && (
+              <img
+                src={stageBackdropUrl}
+                alt={stageBackdropLabel || '3D Live Portal background'}
+                className="pointer-events-none absolute inset-0 z-0 w-full h-full object-contain bg-[#09090b]"
+              />
+            )}
+            {is3DViewportActive && !webglFailed && stageBackdropMode === 'camera' && (
+              <video
+                ref={stageVideoRef}
+                playsInline
+                muted
+                autoPlay
+                className="pointer-events-none absolute inset-0 z-0 w-full h-full object-contain bg-[#09090b]"
+              />
+            )}
+            {is3DViewportActive &&
+              !webglFailed &&
+              (stageBackdropMode === 'photo' || stageBackdropMode === 'camera') &&
+              stageBackdropDim > 0 && (
+                <div
+                  aria-hidden="true"
+                  style={{
+                    backgroundColor: `rgba(0, 0, 0, ${Math.min(0.85, stageBackdropDim / 100)})`,
+                  }}
+                  className="pointer-events-none absolute inset-0 z-[1]"
+                />
+              )}
             <canvas
               ref={canvas3dRef}
               aria-label="Interactive 3D model of your configured ironwork. Drag to rotate, or tap any part to color or place accents."
-              className={`w-full h-[320px] sm:h-[440px] lg:h-[500px] ${
+              className={`relative z-10 w-full h-[320px] sm:h-[440px] lg:h-[500px] ${
                 is3DViewportActive && !webglFailed ? 'block' : 'hidden'
               }`}
             />
+            {is3DViewportActive && !webglFailed && leftPierMaskPct > 0 && (
+              <div
+                aria-hidden="true"
+                style={{ width: `${leftPierMaskPct}%` }}
+                className="pointer-events-none absolute inset-y-0 left-0 z-[15] bg-[#0c0d10]/90 border-r border-[#c9883d]/40"
+              />
+            )}
+            {is3DViewportActive && !webglFailed && rightPierMaskPct > 0 && (
+              <div
+                aria-hidden="true"
+                style={{ width: `${rightPierMaskPct}%` }}
+                className="pointer-events-none absolute inset-y-0 right-0 z-[15] bg-[#0c0d10]/90 border-l border-[#c9883d]/40"
+              />
+            )}
             <canvas
               ref={canvas3dDrawRef}
               onPointerDown={handle3DDrawDown}
@@ -4622,7 +5181,7 @@ export function DesignStudio3D({
               onPointerUp={handle3DDrawUp}
               onPointerCancel={handle3DDrawUp}
               aria-label="Freehand drawing overlay on 3D view"
-              className={`absolute inset-0 w-full h-full ${
+              className={`absolute inset-0 z-20 w-full h-full ${
                 is3DViewportActive && !webglFailed ? 'block' : 'hidden'
               } ${
                 interactionMode === 'draw'
@@ -5191,8 +5750,29 @@ export function DesignStudio3D({
               </div>
             )}
 
+            {/* Slim Floating "Show menus" pill at top-left edge above the 3D viewport when menus are retracted */}
+            {menusHidden && !(isDeskewView || isSubmittalView) && (
+              <button
+                type="button"
+                onClick={() => setMenusHidden(false)}
+                aria-label="Show menus (or press H)"
+                title="Show menus and docks (Shortcut: H)"
+                className="no-print pointer-events-auto absolute top-3 left-3 z-[60] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#e8a317] hover:bg-[#f5b93a] text-[#141210] font-bold text-xs shadow-lg border border-[#141210]/40 cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Show menus</span>
+                <span className="px-1.5 py-0.5 rounded bg-[#141210]/15 font-mono text-[10px]">
+                  H
+                </span>
+              </button>
+            )}
+
             {is3DViewportActive && !webglFailed && (
-              <div className="pointer-events-none absolute top-3 left-3 px-2.5 py-1 rounded bg-[#101012]/80 border border-[#2a2a2e] text-[11px] text-[#cfc9bf]">
+              <div
+                className={`pointer-events-none absolute left-3 z-30 px-2.5 py-1 rounded bg-[#101012]/80 border border-[#2a2a2e] text-[11px] text-[#cfc9bf] ${
+                  menusHidden ? 'top-12' : 'top-3'
+                }`}
+              >
                 {interactionMode === 'draw'
                   ? 'Mode: Draw — sketch directly with pen, mouse, or touch'
                   : uploadedPhoto
@@ -5207,7 +5787,7 @@ export function DesignStudio3D({
               </div>
             )}
             {is3DViewportActive && !webglFailed && uploadedPhoto && (
-              <div className="pointer-events-none absolute bottom-3 left-3 right-3 sm:right-auto sm:max-w-lg">
+              <div className="pointer-events-none absolute bottom-3 left-3 right-3 z-30 sm:right-auto sm:max-w-lg">
                 <div className="pointer-events-auto bg-[#101012]/90 border border-[#c9883d]/75 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2.5">
                   <div className="min-w-0 space-y-0.5">
                     <p className="text-[11px] font-bold text-[#e8a317] m-0 truncate">
@@ -5229,7 +5809,7 @@ export function DesignStudio3D({
               </div>
             )}
             {is3DViewportActive && isPhotoDragActive && (
-              <div className="pointer-events-none absolute inset-0 bg-[#101012]/80 flex items-center justify-center p-4">
+              <div className="pointer-events-none absolute inset-0 z-30 bg-[#101012]/80 flex items-center justify-center p-4">
                 <div className="border-2 border-dashed border-[#e8a317] rounded-xl px-6 py-4 text-center">
                   <p className="font-display uppercase tracking-[0.12em] text-sm text-[#e8a317] m-0">
                     Drop photo to build 3D relief model
@@ -5369,6 +5949,558 @@ export function DesignStudio3D({
               Simple mode
             </label>
           </div>
+
+          {/* Live-Action Site Stage & Art-Insert Panel Controls (Collapsible when menusHidden) */}
+          {!menusHidden && is3DViewportActive && (
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+              {/* Live-Action Site Stage Backdrop Picker, Portfolio 12 + 2 Diagrams, Blank Insert Area & Calibration */}
+              <div className="bg-[#141416] border border-[#2a2a2e] rounded-lg p-3.5 space-y-3">
+                <input
+                  ref={stagePhotoInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleStagePhotoUpload}
+                  aria-label="Insert image into portal background slot"
+                  className="hidden"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-display uppercase tracking-[0.12em] text-xs text-[#e8a317] m-0">
+                    Live-Action Site Stage &amp; Background
+                  </h4>
+                  <span className="text-[11px] text-[#a8a29a] truncate max-w-[230px]">
+                    {stageBackdropMode === 'photo' && stageBackdropLabel
+                      ? stageBackdropLabel
+                      : stageBackdropMode === 'camera'
+                        ? 'Live Device Camera'
+                        : stageBackdropMode === 'dark'
+                          ? 'Plain Dark Studio'
+                          : 'Courtyard Sky'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageBackdropMode('courtyard');
+                      setStageBackdropOrigin('courtyard');
+                    }}
+                    className={`px-2.5 py-1.5 rounded border text-xs font-semibold cursor-pointer ${
+                      stageBackdropMode === 'courtyard'
+                        ? 'bg-[#c9883d] text-[#141210] border-[#c9883d]'
+                        : 'bg-[#101012] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60'
+                    }`}
+                  >
+                    Courtyard Sky
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStageBackdropMode('dark');
+                      setStageBackdropOrigin('dark');
+                    }}
+                    className={`px-2.5 py-1.5 rounded border text-xs font-semibold cursor-pointer ${
+                      stageBackdropMode === 'dark'
+                        ? 'bg-[#c9883d] text-[#141210] border-[#c9883d]'
+                        : 'bg-[#101012] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60'
+                    }`}
+                  >
+                    Plain Dark
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortfolioModalTarget('stage-backdrop')}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-semibold cursor-pointer ${
+                      stageBackdropMode === 'photo' && stageBackdropOrigin === 'portfolio'
+                        ? 'bg-[#38bdf8] text-[#091526] border-[#38bdf8]'
+                        : 'bg-[#0d1829] text-[#7dd3fc] border-[#38bdf8]/45 hover:border-[#38bdf8]'
+                    }`}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    Choose from my portfolio ({allPortfolioPhotos.length})
+                  </button>
+                  {stageBackdropMode === 'camera' ? (
+                    <button
+                      type="button"
+                      onClick={handleStopLiveCamera}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#f87171]/60 bg-[#1c1212] text-xs font-semibold text-[#fca5a5] cursor-pointer"
+                    >
+                      <VideoOff className="w-3.5 h-3.5" aria-hidden="true" />
+                      Stop Camera
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleStartLiveCamera()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#2a2a2e] bg-[#101012] text-xs font-semibold text-[#cfc9bf] hover:border-[#38bdf8] hover:text-[#7dd3fc] cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                      Live Camera
+                    </button>
+                  )}
+                </div>
+
+                {cameraError && (
+                  <p className="text-[11px] text-[#fca5a5] m-0">{cameraError}</p>
+                )}
+
+                {/* 12 Recommended Portal Backgrounds + 1 Blank Insert Area Slot */}
+                <div className="space-y-2 pt-1 border-t border-[#2a2a2e]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#cfc9bf]">
+                      Ray&apos;s Artist Portfolio · Portal Backgrounds ({portalBackgrounds.length})
+                    </span>
+                    <span className="text-[10px] text-[#a8a29a]">
+                      Uncropped real photos · + 1 Blank Insert Slot
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-[300px] overflow-y-auto pr-1">
+                    {portalBackgrounds.map((entry) => {
+                      const isActive =
+                        stageBackdropMode === 'photo' && stageBackdropUrl === entry.url;
+                      return (
+                        <button
+                          key={entry.id}
+                          type="button"
+                          onClick={() => selectPortfolioStageBackground(entry)}
+                          className={`group flex flex-col rounded-lg border text-left overflow-hidden bg-[#101012] transition-colors cursor-pointer ${
+                            isActive
+                              ? 'border-[#e8a317] ring-1 ring-[#e8a317]'
+                              : 'border-[#2a2a2e] hover:border-[#e8a317]/80'
+                          }`}
+                        >
+                          <div className="relative w-full aspect-[4/3] bg-[#09090b] flex items-center justify-center p-1">
+                            <img
+                              src={entry.url}
+                              alt={entry.alt}
+                              loading="lazy"
+                              className="max-w-full max-h-full w-auto h-auto object-contain"
+                            />
+                            {isActive && (
+                              <span className="absolute top-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e8a317] text-[#141210] text-[9px] font-bold">
+                                <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <div className="p-1.5 space-y-0.5">
+                            <p className="text-[10px] font-semibold text-[#f2efe8] group-hover:text-[#e8a317] leading-tight m-0 line-clamp-2">
+                              {entry.pieceName}
+                            </p>
+                            <span className="block text-[9px] text-[#a8a29a]">
+                              {entry.fileName}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    {/* Blank Insert Area Slot (sits alongside portfolio picks; never clears an already-picked portfolio background) */}
+                    {!deviceSlotBackdrop ? (
+                      <button
+                        type="button"
+                        onClick={() => stagePhotoInputRef.current?.click()}
+                        className="group flex flex-col rounded-lg border-2 border-dashed border-[#c9883d]/60 hover:border-[#e8a317] bg-[#101012] text-left overflow-hidden cursor-pointer transition-colors"
+                      >
+                        <div className="w-full aspect-[4/3] bg-[#09090b] flex flex-col items-center justify-center gap-1 p-2 text-center">
+                          <ImagePlus
+                            className="w-5 h-5 text-[#e8a317]"
+                            aria-hidden="true"
+                          />
+                          <span className="text-[10px] font-bold text-[#e8a317]">
+                            Insert image
+                          </span>
+                        </div>
+                        <div className="p-1.5 space-y-0.5">
+                          <p className="text-[10px] font-semibold text-[#f2efe8] leading-tight m-0">
+                            Empty slot — add your photo
+                          </p>
+                          <span className="block text-[9px] text-[#a8a29a]">
+                            Device upload · deskew &amp; calibrate ready
+                          </span>
+                        </div>
+                      </button>
+                    ) : (
+                      <div
+                        className={`flex flex-col rounded-lg border overflow-hidden bg-[#101012] ${
+                          stageBackdropMode === 'photo' &&
+                          stageBackdropOrigin === 'device-upload' &&
+                          stageBackdropUrl === deviceSlotBackdrop.url
+                            ? 'border-[#e8a317] ring-1 ring-[#e8a317]'
+                            : 'border-[#38bdf8]/60'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStageBackdropUrl(deviceSlotBackdrop.url);
+                            setStageBackdropLabel(deviceSlotBackdrop.fileName);
+                            setStageBackdropMode('photo');
+                            setStageBackdropOrigin('device-upload');
+                            setCameraError('');
+                            setStatus({
+                              text: `Switched portal background to your inserted image "${deviceSlotBackdrop.fileName}".`,
+                              kind: 'ok',
+                            });
+                          }}
+                          className="group flex flex-col text-left cursor-pointer bg-transparent border-0 p-0"
+                        >
+                          <div className="relative w-full aspect-[4/3] bg-[#09090b] flex items-center justify-center p-1">
+                            <img
+                              src={deviceSlotBackdrop.url}
+                              alt={`Inserted device photo: ${deviceSlotBackdrop.fileName}`}
+                              className="max-w-full max-h-full w-auto h-auto object-contain"
+                            />
+                            <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#0d1829]/90 border border-[#38bdf8]/50 text-[#7dd3fc] text-[9px] font-bold">
+                              Insert Slot
+                            </span>
+                            {stageBackdropMode === 'photo' &&
+                              stageBackdropOrigin === 'device-upload' &&
+                              stageBackdropUrl === deviceSlotBackdrop.url && (
+                                <span className="absolute top-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e8a317] text-[#141210] text-[9px] font-bold">
+                                  <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  Active
+                                </span>
+                              )}
+                          </div>
+                          <div className="px-1.5 pt-1.5">
+                            <p className="text-[10px] font-semibold text-[#f2efe8] group-hover:text-[#e8a317] leading-tight m-0 truncate">
+                              {deviceSlotBackdrop.fileName}
+                            </p>
+                          </div>
+                        </button>
+                        <div className="p-1.5 pt-1 flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStageBackdropUrl(deviceSlotBackdrop.url);
+                              setStageBackdropLabel(deviceSlotBackdrop.fileName);
+                              setStageBackdropMode('photo');
+                              setStageBackdropOrigin('device-upload');
+                              setCameraError('');
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-[#c9883d] text-[#141210] text-[9px] font-bold cursor-pointer"
+                          >
+                            Use on Stage
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setStudioTab('deskew')}
+                            className="px-1.5 py-0.5 rounded border border-[#38bdf8]/50 bg-[#0d1829] text-[#7dd3fc] text-[9px] font-semibold cursor-pointer"
+                          >
+                            Straighten
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => stagePhotoInputRef.current?.click()}
+                            className="px-1.5 py-0.5 rounded border border-[#2a2a2e] bg-[#18181b] text-[#cfc9bf] text-[9px] cursor-pointer"
+                          >
+                            Replace
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDeviceSlotBackdrop(null);
+                              if (stageBackdropOrigin === 'device-upload') {
+                                setStageBackdropUrl(null);
+                                setStageBackdropLabel(null);
+                                setStageBackdropMode('courtyard');
+                                setStageBackdropOrigin('courtyard');
+                              }
+                            }}
+                            className="px-1.5 py-0.5 rounded border border-[#4a2b2b] bg-[#1c1212] text-[#fca5a5] text-[9px] cursor-pointer"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 2 Optional Tech Renders (clearly labeled Design diagrams, not photos) */}
+                  <div className="pt-2 border-t border-[#2a2a2e] space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.06em] text-[#a5b4fc]">
+                        Optional Picks — Design Diagrams (not photos)
+                      </span>
+                      <span className="text-[9px] text-[#a8a29a]">
+                        Technical diagrams only
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {portalOptionalDiagrams.map((diag) => {
+                        const isActive =
+                          stageBackdropMode === 'photo' && stageBackdropUrl === diag.url;
+                        return (
+                          <button
+                            key={diag.id}
+                            type="button"
+                            onClick={() => selectPortfolioStageBackground(diag)}
+                            className={`group flex flex-col rounded-lg border text-left overflow-hidden bg-[#101012] transition-colors cursor-pointer ${
+                              isActive
+                                ? 'border-[#818cf8] ring-1 ring-[#818cf8]'
+                                : 'border-[#2a2a2e] hover:border-[#818cf8]/80'
+                            }`}
+                          >
+                            <div className="relative w-full aspect-[4/3] bg-[#09090b] flex items-center justify-center p-1">
+                              <img
+                                src={diag.url}
+                                alt={diag.alt}
+                                loading="lazy"
+                                className="max-w-full max-h-full w-auto h-auto object-contain"
+                              />
+                              <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-[#1e1b4b]/90 border border-[#818cf8]/60 text-[#c7d2fe] text-[9px] font-bold">
+                                Design diagram
+                              </span>
+                              {isActive && (
+                                <span className="absolute top-1 right-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#818cf8] text-[#09090b] text-[9px] font-bold">
+                                  <Check className="w-2.5 h-2.5" aria-hidden="true" />
+                                  Active
+                                </span>
+                              )}
+                            </div>
+                            <div className="p-1.5 space-y-0.5">
+                              <p className="text-[10px] font-semibold text-[#e0e7ff] group-hover:text-white leading-tight m-0">
+                                Design diagram (not a photo) — {diag.pieceName}
+                              </p>
+                              <span className="block text-[9px] text-[#a8a29a]">
+                                {diag.fileName}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-[11px] text-[#cfc9bf] pt-1 border-t border-[#2a2a2e]">
+                  <label className="flex flex-col gap-0.5">
+                    <span>Ground Shadow ({Math.round(shadowOpacity * 100)}%)</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.8}
+                      step={0.05}
+                      value={shadowOpacity}
+                      onChange={(e) => setShadowOpacity(+e.target.value)}
+                      className="w-full accent-[#e8a317]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span>Horizon Tilt ({horizonTiltDeg}°)</span>
+                    <input
+                      type="range"
+                      min={-20}
+                      max={25}
+                      step={1}
+                      value={horizonTiltDeg}
+                      onChange={(e) => setHorizonTiltDeg(+e.target.value)}
+                      className="w-full accent-[#e8a317]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span>Left Pier Mask ({leftPierMaskPct}%)</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={30}
+                      step={1}
+                      value={leftPierMaskPct}
+                      onChange={(e) => setLeftPierMaskPct(+e.target.value)}
+                      className="w-full accent-[#c9883d]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5">
+                    <span>Right Pier Mask ({rightPierMaskPct}%)</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={30}
+                      step={1}
+                      value={rightPierMaskPct}
+                      onChange={(e) => setRightPierMaskPct(+e.target.value)}
+                      className="w-full accent-[#c9883d]"
+                    />
+                  </label>
+                  {(stageBackdropMode === 'photo' ||
+                    stageBackdropMode === 'camera') && (
+                    <label className="flex flex-col gap-0.5">
+                      <span>Backdrop Dim ({stageBackdropDim}%)</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={75}
+                        step={5}
+                        value={stageBackdropDim}
+                        onChange={(e) => setStageBackdropDim(+e.target.value)}
+                        className="w-full accent-[#38bdf8]"
+                      />
+                    </label>
+                  )}
+                  <label className="flex flex-col gap-0.5">
+                    <span>Lighting Environment</span>
+                    <select
+                      value={envPreset}
+                      onChange={(e) =>
+                        setEnvPreset(e.target.value as PortalEnvPreset)
+                      }
+                      className="px-2 py-1 rounded bg-[#101012] border border-[#2a2a2e] text-white text-[11px]"
+                    >
+                      <option value="courtyard">Courtyard Sunlight</option>
+                      <option value="noon">Bright Noon</option>
+                      <option value="golden">Golden Hour</option>
+                      <option value="shop">Shop Fluorescent</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+
+              {/* Art-Insert Panel (Plasma Cutout / Relief Plaque / Sign Face) */}
+              <div className="bg-[#141416] border border-[#2a2a2e] rounded-lg p-3.5 space-y-3">
+                <input
+                  ref={artPortalInputRef}
+                  type="file"
+                  accept="image/*,.svg"
+                  onChange={handleArtPortalUpload}
+                  className="hidden"
+                />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-display uppercase tracking-[0.12em] text-xs text-[#e8a317] m-0">
+                    Art-Insert Panel (Center Gate / Sign Plate)
+                  </h4>
+                  {artPortalEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setArtPortalEnabled(false);
+                        setArtPortalImgUrl(null);
+                        setArtPortalFileName(null);
+                      }}
+                      className="text-[11px] text-[#fca5a5] underline cursor-pointer bg-transparent border-0 p-0"
+                    >
+                      Clear insert
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => artPortalInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#c9883d] hover:bg-[#e8a317] text-[#141210] font-bold text-xs cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                    Upload Art
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPortfolioModalTarget('sample-art')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-[#38bdf8]/50 bg-[#0d1829] text-[#7dd3fc] font-semibold text-xs cursor-pointer"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                    Choose from my portfolio
+                  </button>
+                  <select
+                    aria-label="Art insert fabrication mode"
+                    value={artPortalMode}
+                    onChange={(e) =>
+                      setArtPortalMode(
+                        e.target.value as 'plasma_cut' | 'relief' | 'decal',
+                      )
+                    }
+                    className="px-2 py-1.5 rounded bg-[#101012] border border-[#2a2a2e] text-white text-xs"
+                  >
+                    <option value="plasma_cut">See-Through Plasma Cutout</option>
+                    <option value="relief">Raised 3D Metal Relief Plaque</option>
+                    <option value="decal">Full-Color Sign / Infill Face</option>
+                  </select>
+                </div>
+
+                {artPortalEnabled && artPortalImgUrl ? (
+                  <div className="grid grid-cols-[74px_1fr] gap-2.5 items-start">
+                    <div className="flex flex-col items-center gap-1">
+                      <canvas
+                        ref={artPreviewCanvasRef}
+                        width={96}
+                        height={96}
+                        className="w-[74px] h-[74px] rounded border border-[#2a2a2e] bg-[#09090b]"
+                      />
+                      <span className="text-[10px] text-[#a8a29a] truncate max-w-[74px]">
+                        {artPortalFileName || 'Insert'}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 text-[11px] text-[#cfc9bf]">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-0.5">
+                          <span>Cut Threshold ({artPortalThresh})</span>
+                          <input
+                            type="range"
+                            min={40}
+                            max={220}
+                            step={2}
+                            value={artPortalThresh}
+                            onChange={(e) => setArtPortalThresh(+e.target.value)}
+                            className="w-full accent-[#e8a317]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span>Art Scale ({artPortalScale.toFixed(2)}×)</span>
+                          <input
+                            type="range"
+                            min={0.4}
+                            max={1.8}
+                            step={0.05}
+                            value={artPortalScale}
+                            onChange={(e) => setArtPortalScale(+e.target.value)}
+                            className="w-full accent-[#e8a317]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span>Rotate ({artPortalRotDeg}°)</span>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={5}
+                            value={artPortalRotDeg}
+                            onChange={(e) => setArtPortalRotDeg(+e.target.value)}
+                            className="w-full accent-[#c9883d]"
+                          />
+                        </label>
+                        <div className="flex items-end">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={artPortalInvert}
+                              onChange={(e) => setArtPortalInvert(e.target.checked)}
+                              className="w-3.5 h-3.5 accent-[#e8a317]"
+                            />
+                            <span>Invert light/dark</span>
+                          </label>
+                        </div>
+                      </div>
+                      <p className="text-[10px] m-0 text-[#a8a29a]">
+                        Open void: {artPortalCutPercent}% ·{' '}
+                        {artPortalThinWarn ? (
+                          <span className="text-[#fcd34d] font-semibold">
+                            Thin steel web detected — lower threshold or invert to keep bridge metal intact.
+                          </span>
+                        ) : (
+                          'Plate bridge web looks solid.'
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#a8a29a] m-0">
+                    Load any silhouette, ranch crest, or Ray portfolio piece directly into the center infill plate as a see-through plasma cutout, 3D relief plaque, or full-color sign face.
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Export Section */}
           <div className="bg-[#141416] border border-[#2a2a2e] rounded-lg p-3.5 sm:p-4 space-y-3.5">
@@ -5592,8 +6724,12 @@ export function DesignStudio3D({
           </p>
         </div>
 
-        {/* Right: Studio Controls Inspector */}
-        <div className="flex flex-col gap-5 bg-[#141416] border border-[#2a2a2e] rounded-lg p-4 sm:p-5">
+        {/* Right: Studio Controls Inspector (Collapses cleanly when menusHidden so viewport expands) */}
+        <div
+          className={`${
+            menusHidden && is3DViewportActive ? 'hidden' : 'flex'
+          } flex-col gap-5 bg-[#141416] border border-[#2a2a2e] rounded-lg p-4 sm:p-5`}
+        >
           {/* 01. Material, Finish & Touch-to-Color */}
           <div className="space-y-3">
             <div className="flex items-center justify-between">
@@ -6781,6 +7917,19 @@ export function DesignStudio3D({
           </div>
         </div>
       </div>
+      {/* Unified Portfolio Picker Modal (Ray's Artist Portfolio · 2026) */}
+      <PortfolioPickerModal
+        open={portfolioModalTarget !== null}
+        target={portfolioModalTarget ?? 'relief'}
+        busyId={portfolioBusyId}
+        activeUrl={
+          portfolioModalTarget === 'stage-backdrop' ? stageBackdropUrl : null
+        }
+        onClose={() => {
+          if (!portfolioBusyId) setPortfolioModalTarget(null);
+        }}
+        onSelect={(entry) => void handleSelectPortfolioEntry(entry)}
+      />
     </div>
   );
 }

@@ -1,10 +1,34 @@
+import { ChangeEvent, useRef, useState } from 'react';
+import { Plus, Trash2, Upload } from 'lucide-react';
 import { DRAWING_SPECS, DrawingTabSpec } from '../data/ironworksData';
+import { INITIAL_CONFIG, PIECES, PieceType } from '../types/configurator';
+import { buildDetailedCutList } from '../utils/blueprintRenderer';
 
 interface TechnicalDrawingsProps {
   activeTab: DrawingTabSpec['id'];
   onChangeTab: (id: DrawingTabSpec['id']) => void;
   onStartQuote: (quoteType: string) => void;
 }
+
+interface SheetDraftModel {
+  id: string;
+  tag: string;
+  kind: 'studio' | 'stl' | 'dxf';
+  piece: PieceType;
+  label: string;
+  widthFt: number;
+  heightFt: number;
+  depthFt: number;
+  fileName?: string;
+}
+
+const DRAWING_TAB_TO_PIECE: Record<DrawingTabSpec['id'], PieceType> = {
+  gate: 'gate',
+  railing: 'railing',
+  sculpture: 'sculpture-base',
+  sign: 'sign-frame',
+  patio: 'patio-cover',
+};
 
 function ElevationSvg({ id }: { id: DrawingTabSpec['id'] }) {
   if (id === 'gate') {
@@ -563,9 +587,57 @@ export function TechnicalDrawings({
 }: TechnicalDrawingsProps) {
   const activeSpec =
     DRAWING_SPECS.find((s) => s.id === activeTab) || DRAWING_SPECS[0];
+  const [extraSheetModels, setExtraSheetModels] = useState<SheetDraftModel[]>([]);
+  const [addOpen, setAddOpen] = useState(false);
+  const [newPiece, setNewPiece] = useState<PieceType>('railing');
+  const [newLabel, setNewLabel] = useState('');
+  const [newWidthFt, setNewWidthFt] = useState(8);
+  const [newHeightFt, setNewHeightFt] = useState(3.5);
+  const importRef = useRef<HTMLInputElement | null>(null);
+
+  const handleAddPieceToSheet = () => {
+    const tag = `Model ${String.fromCharCode(66 + extraSheetModels.length)}`;
+    setExtraSheetModels((prev) => [
+      ...prev,
+      {
+        id: `td-model-${Date.now()}`,
+        tag,
+        kind: 'studio',
+        piece: newPiece,
+        label: newLabel.trim() || PIECES[newPiece].label,
+        widthFt: Math.max(1, newWidthFt),
+        heightFt: Math.max(1, newHeightFt),
+        depthFt: 1,
+      },
+    ]);
+    setAddOpen(false);
+    setNewLabel('');
+  };
+
+  const handleImportModelToSheet = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    const tag = `Model ${String.fromCharCode(66 + extraSheetModels.length)}`;
+    setExtraSheetModels((prev) => [
+      ...prev,
+      {
+        id: `td-file-${Date.now()}`,
+        tag,
+        kind: ext === 'stl' ? 'stl' : 'dxf',
+        piece: DRAWING_TAB_TO_PIECE[activeSpec.id],
+        label: file.name,
+        fileName: file.name,
+        widthFt: 4,
+        heightFt: 3,
+        depthFt: 1,
+      },
+    ]);
+  };
 
   return (
-    <div className="mt-8">
+    <div className="mt-8 space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4 mb-3">
         <div>
           <p className="font-display uppercase tracking-[0.2em] text-xs text-[#c9883d] mb-1">
@@ -606,7 +678,137 @@ export function TechnicalDrawings({
         role="tabpanel"
         className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-6 items-start"
       >
-        <ElevationSvg id={activeSpec.id} />
+        <div className="space-y-3">
+          <ElevationSvg id={activeSpec.id} />
+
+          {/* Multi-Model Sheet Strip right below the primary drawing */}
+          <div className="bg-[#141416] border border-[#2a2a2e] rounded-lg p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#e8a317]">
+                Multi-Model Drafting Sheet (Model A + {extraSheetModels.length} additional)
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  ref={importRef}
+                  type="file"
+                  accept=".stl,.dxf"
+                  onChange={handleImportModelToSheet}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => setAddOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#c9883d]/70 bg-[#1c1a16] hover:border-[#e8a317] text-xs font-semibold text-[#e8a317] cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Add model
+                </button>
+                <button
+                  type="button"
+                  onClick={() => importRef.current?.click()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#18181b] hover:border-[#c9883d] text-xs text-[#cfc9bf] cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  STL / DXF
+                </button>
+              </div>
+            </div>
+
+            {addOpen && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#2a2a2e] text-xs">
+                <select
+                  value={newPiece}
+                  onChange={(e) => setNewPiece(e.target.value as PieceType)}
+                  className="px-2 py-1.5 rounded bg-[#101012] border border-[#2a2a2e] text-[#f2efe8]"
+                >
+                  {(Object.keys(PIECES) as PieceType[]).map((k) => (
+                    <option key={k} value={k}>
+                      {PIECES[k].label}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="Label (optional)"
+                  value={newLabel}
+                  onChange={(e) => setNewLabel(e.target.value)}
+                  className="px-2 py-1.5 rounded bg-[#101012] border border-[#2a2a2e] text-[#f2efe8]"
+                />
+                <input
+                  type="number"
+                  min={1}
+                  step={0.5}
+                  value={newWidthFt}
+                  onChange={(e) => setNewWidthFt(Math.max(1, Number(e.target.value) || 4))}
+                  aria-label="Additional model width in feet"
+                  className="px-2 py-1.5 rounded bg-[#101012] border border-[#2a2a2e] text-[#f2efe8]"
+                />
+                <div className="flex gap-1.5">
+                  <input
+                    type="number"
+                    min={1}
+                    step={0.5}
+                    value={newHeightFt}
+                    onChange={(e) => setNewHeightFt(Math.max(1, Number(e.target.value) || 3.5))}
+                    aria-label="Additional model height in feet"
+                    className="w-full px-2 py-1.5 rounded bg-[#101012] border border-[#2a2a2e] text-[#f2efe8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddPieceToSheet}
+                    className="px-2.5 py-1.5 rounded bg-[#c9883d] text-[#141210] font-bold cursor-pointer shrink-0"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {extraSheetModels.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-[#2a2a2e]">
+                {extraSheetModels.map((item) => {
+                  const subCut = buildDetailedCutList({
+                    ...INITIAL_CONFIG,
+                    hasPiece: true,
+                    piece: item.piece,
+                    width: item.widthFt,
+                    height: item.heightFt,
+                    depth: item.depthFt,
+                  });
+                  return (
+                    <div
+                      key={item.id}
+                      className="rounded border border-[#2a2a2e] bg-[#101012] p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-[#e8a317]">
+                          {item.tag} — {item.label} ({item.widthFt} ft × {item.heightFt} ft)
+                        </strong>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExtraSheetModels((prev) =>
+                              prev.filter((x) => x.id !== item.id),
+                            )
+                          }
+                          aria-label={`Remove ${item.tag}`}
+                          className="text-[#fca5a5] hover:text-white cursor-pointer bg-transparent border-0 p-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[#a8a29a] m-0">
+                        {item.kind !== 'studio'
+                          ? `Imported ${item.kind.toUpperCase()} (${item.fileName}) · Ready on sheet alongside Model A`
+                          : `Cut list: ${subCut.items.length} line items · ${subCut.totals.linearFeet} linear ft (~${subCut.totals.estimated20FtSticks} × 20' sticks)`}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
 
         <div>
           <h4 className="font-display uppercase text-xl text-[#e8a317] mb-2">

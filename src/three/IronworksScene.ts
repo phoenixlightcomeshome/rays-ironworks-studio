@@ -31,7 +31,26 @@ import {
 
 export type { UploadedPhoto3D };
 
-export type SceneInteractionMode = 'rotate' | 'select' | 'draw' | 'accent';
+export type SceneInteractionMode = 'rotate' | 'select' | 'draw' | 'accent' | 'measure';
+
+export type PortalBackdropMode = 'courtyard' | 'dark' | 'transparent';
+export type PortalEnvPreset = 'courtyard' | 'noon' | 'golden' | 'shop';
+
+export interface PortalSceneOptions {
+  backdropMode: PortalBackdropMode;
+  shadowOpacity: number;
+  swingDeg: number;
+  explodePct: number;
+  horizonTiltDeg: number;
+  envPreset: PortalEnvPreset;
+}
+
+export interface PortalArtOverlay {
+  active: boolean;
+  mode: 'plasma_cut' | 'relief' | 'decal';
+  canvas: HTMLCanvasElement | null;
+  scale: number;
+}
 
 function detectSoftwareGl(): boolean {
   try {
@@ -504,11 +523,29 @@ export class IronworksScene {
   private uploadedPhoto: UploadedPhoto3D | null = null;
   private photoTextureCache = new Map<string, THREE.CanvasTexture>();
 
+  private skyMesh: THREE.Mesh;
+  private shadowCatcher: THREE.Mesh;
+  private shadowCatcherMat: THREE.ShadowMaterial;
+  private gateLeafPivots: Array<{ group: THREE.Group; side: 'left' | 'right' }> = [];
+  private measureGroup: THREE.Group;
+  private measurePendingPoint: THREE.Vector3 | null = null;
+  private portalOptions: PortalSceneOptions = {
+    backdropMode: 'courtyard',
+    shadowOpacity: 0.4,
+    swingDeg: 0,
+    explodePct: 0,
+    horizonTiltDeg: 0,
+    envPreset: 'courtyard',
+  };
+  private portalArtOverlay: PortalArtOverlay | null = null;
+  private portalArtTexture: THREE.CanvasTexture | null = null;
+
   private onContextLostCb?: () => void;
   private onContextRestoredCb?: () => void;
   private onSelectPartCb?: (area: PartArea) => void;
   private onSelectPicketCb?: (picketIndex: number) => void;
   private onPhotoLoadErrorCb?: (message: string) => void;
+  private onMeasureUpdateCb?: (info: { feet: number; inches: number; mm: number; hasStartOnly?: boolean } | null) => void;
   private interactionMode: SceneInteractionMode = 'rotate';
 
   constructor(
@@ -520,6 +557,7 @@ export class IronworksScene {
       onSelectPart?: (area: PartArea) => void;
       onSelectPicket?: (picketIndex: number) => void;
       onPhotoLoadError?: (message: string) => void;
+      onMeasureUpdate?: (info: { feet: number; inches: number; mm: number; hasStartOnly?: boolean } | null) => void;
     },
   ) {
     this.canvas = canvas;
@@ -529,10 +567,12 @@ export class IronworksScene {
     this.onSelectPartCb = callbacks?.onSelectPart;
     this.onSelectPicketCb = callbacks?.onSelectPicket;
     this.onPhotoLoadErrorCb = callbacks?.onPhotoLoadError;
+    this.onMeasureUpdateCb = callbacks?.onMeasureUpdate;
     this.isSoftwareGl = detectSoftwareGl();
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
+      alpha: true,
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: true,
@@ -595,7 +635,7 @@ export class IronworksScene {
 
     const skyTex = createSkyTexture();
     this.settingTextures.push(skyTex);
-    const sky = new THREE.Mesh(
+    this.skyMesh = new THREE.Mesh(
       new THREE.SphereGeometry(90, 24, 16),
       new THREE.MeshBasicMaterial({
         map: skyTex,
@@ -603,7 +643,7 @@ export class IronworksScene {
         fog: false,
       }),
     );
-    this.scene.add(sky);
+    this.scene.add(this.skyMesh);
     this.scene.fog = new THREE.Fog(0xd8cfb4, 34, 85);
 
     const grassTex = createGrassTexture(maxAniso);
@@ -637,6 +677,17 @@ export class IronworksScene {
     this.groundDisc.receiveShadow = true;
     this.scene.add(this.groundDisc);
 
+    this.shadowCatcherMat = new THREE.ShadowMaterial({ opacity: 0.4 });
+    this.shadowCatcher = new THREE.Mesh(
+      new THREE.PlaneGeometry(160, 160),
+      this.shadowCatcherMat,
+    );
+    this.shadowCatcher.rotation.x = -Math.PI / 2;
+    this.shadowCatcher.position.y = 0.005;
+    this.shadowCatcher.receiveShadow = true;
+    this.shadowCatcher.visible = false;
+    this.scene.add(this.shadowCatcher);
+
     this.gardenWall = new THREE.Mesh(
       new THREE.BoxGeometry(46, 4.2, 0.7),
       new THREE.MeshStandardMaterial({
@@ -653,6 +704,9 @@ export class IronworksScene {
 
     this.modelGroup = new THREE.Group();
     this.scene.add(this.modelGroup);
+
+    this.measureGroup = new THREE.Group();
+    this.scene.add(this.measureGroup);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = !this.isSoftwareGl;
@@ -763,6 +817,41 @@ export class IronworksScene {
     this.raycaster.setFromCamera(ndc, this.camera);
     const hits = this.raycaster.intersectObjects(this.modelGroup.children, true);
     if (!hits.length) return;
+
+    if (this.interactionMode === 'measure') {
+      const hitPt = hits[0].point.clone();
+      if (!this.measurePendingPoint) {
+        this.disposeGroup(this.measureGroup);
+        this.measurePendingPoint = hitPt;
+        const marker = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 14, 10),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+        );
+        marker.position.copy(hitPt);
+        this.measureGroup.add(marker);
+        this.onMeasureUpdateCb?.({ feet: 0, inches: 0, mm: 0, hasStartOnly: true });
+      } else {
+        const a = this.measurePendingPoint;
+        const b = hitPt;
+        this.measurePendingPoint = null;
+        const markerB = new THREE.Mesh(
+          new THREE.SphereGeometry(0.11, 14, 10),
+          new THREE.MeshBasicMaterial({ color: 0x38bdf8 }),
+        );
+        markerB.position.copy(b);
+        const line = new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints([a, b]),
+          new THREE.LineBasicMaterial({ color: 0x38bdf8 }),
+        );
+        this.measureGroup.add(markerB, line);
+        const feet = a.distanceTo(b);
+        const inches = feet * 12;
+        const mm = inches * 25.4;
+        this.onMeasureUpdateCb?.({ feet, inches, mm, hasStartOnly: false });
+      }
+      this.requestRender();
+      return;
+    }
 
     if (this.interactionMode === 'accent') {
       let obj: THREE.Object3D | null = hits[0].object;
@@ -1993,8 +2082,9 @@ export class IronworksScene {
     bayH: number,
     z: number,
     picketIndexOffset = 0,
+    targetParent?: THREE.Object3D,
   ) {
-    const g = this.modelGroup;
+    const g = targetParent || this.modelGroup;
     const picketMat = getArea('pickets').main;
     const finialMat = getArea('finials').main;
     const panelMat = getArea('panels').main;
@@ -2244,6 +2334,42 @@ export class IronworksScene {
       return;
     }
 
+    const portal = this.portalArtOverlay;
+    if (portal && portal.active && portal.canvas) {
+      if (this.portalArtTexture) {
+        this.portalArtTexture.dispose();
+        this.portalArtTexture = null;
+      }
+      const tex = new THREE.CanvasTexture(portal.canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      this.portalArtTexture = tex;
+
+      const panelW = Math.max(0.9, Math.min(availW * 0.56, availH * 0.68) * (portal.scale || 1));
+      const aspect = portal.canvas.width / Math.max(1, portal.canvas.height);
+      const panelH = panelW / Math.max(0.25, aspect);
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        alphaTest: portal.mode === 'plasma_cut' ? 0.5 : 0.0,
+        transparent: portal.mode === 'plasma_cut',
+        side: THREE.DoubleSide,
+        metalness: portal.mode === 'decal' ? 0.14 : 0.72,
+        roughness: portal.mode === 'decal' ? 0.58 : 0.32,
+        envMap: this.envTexture,
+        envMapIntensity: 0.9,
+      });
+      const plate = new THREE.Mesh(
+        new THREE.PlaneGeometry(panelW, panelH),
+        mat,
+      );
+      plate.position.set(cx, cy, zFront + 0.08);
+      plate.castShadow = true;
+      plate.receiveShadow = true;
+      this.tagArea(plate, 'panels');
+      g.add(plate);
+      return;
+    }
+
     if (art.showRelief3D && art.heightmap && art.heightmapSize) {
       const n = art.heightmapSize;
       const geo = new THREE.PlaneGeometry(size, size, n - 1, n - 1);
@@ -2344,6 +2470,8 @@ export class IronworksScene {
     const baseMat = getArea('base');
     const { perLeafPickets } = getPicketLayoutStats(state);
 
+    this.gateLeafPivots = [];
+
     this.makePost(g, getArea, state.postStyle, state.finial, -w / 2 - 0.25, h, 0);
     this.makePost(g, getArea, state.postStyle, state.finial, w / 2 + 0.25, h, 0);
     this.addBox(g, baseMat.dark, 'base', 0.85, 0.09, 0.85, -w / 2 - 0.25, 0.045, 0);
@@ -2354,17 +2482,26 @@ export class IronworksScene {
     }
 
     centers.forEach((cx, leafIdx) => {
-      this.addBox(g, railMat.dark, 'rails', leafW, 0.45, 0.28, cx, h - 0.225, 0);
-      this.addBox(g, railMat.dark, 'rails', leafW, 0.45, 0.28, cx, 0.225, 0);
+      const side: 'left' | 'right' = leaves === 2 && leafIdx === 1 ? 'right' : 'left';
+      const pivotX = side === 'left' ? -w / 2 : w / 2;
+      const leafPivot = new THREE.Group();
+      leafPivot.position.set(pivotX, 0, 0);
+      g.add(leafPivot);
+      this.gateLeafPivots.push({ group: leafPivot, side });
+
+      const localCx = cx - pivotX;
+      this.addBox(leafPivot, railMat.dark, 'rails', leafW, 0.45, 0.28, localCx, h - 0.225, 0);
+      this.addBox(leafPivot, railMat.dark, 'rails', leafW, 0.45, 0.28, localCx, 0.225, 0);
       this.buildInfillBay(
         state,
         getArea,
-        cx,
+        localCx,
         h / 2,
         leafW,
         h - 0.5,
         0,
         leafIdx * perLeafPickets,
+        leafPivot,
       );
     });
 
@@ -2914,8 +3051,137 @@ export class IronworksScene {
     if (reframe) this.frameCamera();
   }
 
+  private snapshotBaselineTransforms() {
+    this.modelGroup.children.forEach((child) => {
+      child.userData.__basePos = child.position.clone();
+    });
+  }
+
+  private applyPortalTransforms() {
+    const rad = (this.portalOptions.swingDeg * Math.PI) / 180;
+    this.gateLeafPivots.forEach(({ group, side }) => {
+      group.rotation.y = side === 'left' ? -rad : rad;
+    });
+
+    const exp = (this.portalOptions.explodePct / 100) * 1.45;
+    if (this.modelGroup.children.length > 0) {
+      const centerY = this.currentState.height * 0.5;
+      this.modelGroup.children.forEach((child) => {
+        const base = child.userData.__basePos as THREE.Vector3 | undefined;
+        if (!base) return;
+        if (exp <= 0.001) {
+          child.position.copy(base);
+        } else {
+          const dir = new THREE.Vector3(base.x, base.y - centerY, base.z);
+          if (dir.lengthSq() < 0.01) {
+            dir.set(0, 0, 1);
+          } else {
+            dir.normalize();
+          }
+          child.position.copy(base).addScaledVector(dir, exp);
+        }
+      });
+    }
+  }
+
+  public clearMeasurePoints() {
+    if (this.disposed) return;
+    this.measurePendingPoint = null;
+    this.disposeGroup(this.measureGroup);
+    this.onMeasureUpdateCb?.(null);
+    this.requestRender();
+  }
+
+  public setPortalArtOverlay(art: PortalArtOverlay | null) {
+    if (this.disposed) return;
+    this.portalArtOverlay = art;
+    if (!this.uploadedPhoto) {
+      this.buildPiece(this.currentState, false);
+    }
+    this.requestRender();
+  }
+
+  public setPortalOptions(opts: Partial<PortalSceneOptions>) {
+    if (this.disposed) return;
+    const prev = this.portalOptions;
+    this.portalOptions = { ...prev, ...opts };
+
+    if (opts.backdropMode !== undefined && opts.backdropMode !== prev.backdropMode) {
+      if (opts.backdropMode === 'transparent') {
+        this.skyMesh.visible = false;
+        this.grassPlane.visible = false;
+        this.groundDisc.visible = false;
+        this.gardenWall.visible = false;
+        this.scene.background = null;
+        this.scene.fog = null;
+        this.renderer.setClearColor(0x000000, 0);
+        this.shadowCatcher.visible = true;
+      } else if (opts.backdropMode === 'dark') {
+        this.skyMesh.visible = false;
+        this.grassPlane.visible = false;
+        this.groundDisc.visible = false;
+        this.gardenWall.visible = false;
+        this.scene.background = new THREE.Color(0x0e0e10);
+        this.scene.fog = null;
+        this.renderer.setClearColor(0x0e0e10, 1);
+        this.shadowCatcher.visible = true;
+      } else {
+        this.skyMesh.visible = true;
+        this.grassPlane.visible = true;
+        this.groundDisc.visible = true;
+        this.gardenWall.visible = !this.currentState.simple;
+        this.scene.background = new THREE.Color(0x8db2cc);
+        this.scene.fog = new THREE.Fog(0xd8cfb4, 34, 85);
+        this.renderer.setClearColor(0x8db2cc, 1);
+        this.shadowCatcher.visible = false;
+      }
+    }
+
+    if (opts.shadowOpacity !== undefined) {
+      this.shadowCatcherMat.opacity = Math.max(0, Math.min(0.85, opts.shadowOpacity));
+    }
+
+    if (opts.envPreset !== undefined && opts.envPreset !== prev.envPreset) {
+      if (opts.envPreset === 'noon') {
+        this.keyLight.color.setHex(0xffffff);
+        this.keyLight.position.set(7, 18, 9);
+        this.keyLight.intensity = 1.5;
+      } else if (opts.envPreset === 'golden') {
+        this.keyLight.color.setHex(0xffb86c);
+        this.keyLight.position.set(-12, 7, 8);
+        this.keyLight.intensity = 1.65;
+      } else if (opts.envPreset === 'shop') {
+        this.keyLight.color.setHex(0xe0f2fe);
+        this.keyLight.position.set(0, 19, 3);
+        this.keyLight.intensity = 1.35;
+      } else {
+        this.keyLight.color.setHex(0xffe0b3);
+        this.keyLight.position.set(9, 15, 7);
+        this.keyLight.intensity = 1.18;
+      }
+    }
+
+    if (opts.horizonTiltDeg !== undefined && opts.horizonTiltDeg !== prev.horizonTiltDeg) {
+      const target = this.controls.target.clone();
+      const offset = this.camera.position.clone().sub(target);
+      const dist = Math.max(4, offset.length());
+      const horizAngle = Math.atan2(offset.x, offset.z);
+      const pitchRad = THREE.MathUtils.degToRad(Math.max(-20, Math.min(45, 14 + opts.horizonTiltDeg)));
+      this.camera.position.set(
+        target.x + dist * Math.cos(pitchRad) * Math.sin(horizAngle),
+        target.y + dist * Math.sin(pitchRad),
+        target.z + dist * Math.cos(pitchRad) * Math.cos(horizAngle),
+      );
+      this.controls.update();
+    }
+
+    this.applyPortalTransforms();
+    this.requestRender();
+  }
+
   private buildPiece(state: ConfiguratorState, reframe = true) {
     this.disposeGroup(this.modelGroup);
+    this.gateLeafPivots = [];
     if (!state.hasPiece) {
       this.modelGroup.rotation.y = 0;
       if (reframe && !state.frozenView) {
@@ -2934,6 +3200,8 @@ export class IronworksScene {
     else if (state.piece === 'sign-frame') this.buildSignFrame(state, getArea);
     else if (state.piece === 'patio-cover') this.buildPatioCover(state, getArea);
 
+    this.snapshotBaselineTransforms();
+    this.applyPortalTransforms();
     this.modelGroup.rotation.y = 0;
     if (reframe) this.frameCamera();
   }
@@ -3271,6 +3539,9 @@ export class IronworksScene {
     this.panelPatternTextures.clear();
     this.photoTextureCache.forEach((t) => t.dispose());
     this.photoTextureCache.clear();
+    this.portalArtTexture?.dispose();
+    this.portalArtTexture = null;
+    this.disposeGroup(this.measureGroup);
     this.signImgCache.clear();
     this.model3dCache.forEach((obj) => this.disposeGroup(obj as THREE.Group));
     this.model3dCache.clear();

@@ -1,7 +1,7 @@
+import type { Point2D } from './photoDeskew';
+
 export const RELIEF_SEGMENTS = 160;
 export const RELIEF_GRID = RELIEF_SEGMENTS + 1;
-
-import type { Point2D } from './photoDeskew';
 
 export interface PhotoDimension {
   id: string;
@@ -21,11 +21,6 @@ export interface PhotoScaleCalibration {
   featureLabel?: string;
 }
 
-/**
- * Straighten record — present only while the working photo is the rectified
- * (perspective-corrected) one. Pins live in normalized coords of the
- * ORIGINAL photo, order [TL, TR, BR, BL].
- */
 export interface PhotoDeskewRecord {
   pins: [Point2D, Point2D, Point2D, Point2D];
   rectifiedWidthPx: number;
@@ -34,15 +29,12 @@ export interface PhotoDeskewRecord {
 
 export interface UploadedPhoto3D {
   fileName: string;
-  /** Working photo — the rectified photo once straightened, else the original. */
   dataUrl: string;
+  originalDataUrl?: string;
+  deskew?: PhotoDeskewRecord | null;
   reliefDepth: number;
   dimensions?: PhotoDimension[];
   calibration?: PhotoScaleCalibration | null;
-  /** As-uploaded photo. The corner pins live in this photo's space. */
-  originalDataUrl?: string;
-  /** Straighten record — null until the photo is straightened. */
-  deskew?: PhotoDeskewRecord | null;
 }
 
 export interface PhotoReliefEntry {
