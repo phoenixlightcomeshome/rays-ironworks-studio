@@ -593,6 +593,7 @@ export function TechnicalDrawings({
   const [newLabel, setNewLabel] = useState('');
   const [newWidthFt, setNewWidthFt] = useState(8);
   const [newHeightFt, setNewHeightFt] = useState(3.5);
+  const [importNotice, setImportNotice] = useState('');
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const handleAddPieceToSheet = () => {
@@ -619,6 +620,13 @@ export function TechnicalDrawings({
     e.target.value = '';
     if (!file) return;
     const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (ext !== 'stl' && ext !== 'dxf') {
+      setImportNotice(
+        `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+      );
+      return;
+    }
+    setImportNotice('');
     const tag = `Model ${String.fromCharCode(66 + extraSheetModels.length)}`;
     setExtraSheetModels((prev) => [
       ...prev,
@@ -691,7 +699,6 @@ export function TechnicalDrawings({
                 <input
                   ref={importRef}
                   type="file"
-                  accept=".stl,.dxf"
                   onChange={handleImportModelToSheet}
                   className="hidden"
                 />
@@ -709,10 +716,15 @@ export function TechnicalDrawings({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#18181b] hover:border-[#c9883d] text-xs text-[#cfc9bf] cursor-pointer"
                 >
                   <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  STL / DXF
+                  STL / DXF (All types)
                 </button>
               </div>
             </div>
+            {importNotice && (
+              <p className="m-0 rounded border border-[#f59e0b]/60 bg-[#2a1808] px-2.5 py-1.5 text-xs text-[#fde68a]">
+                {importNotice}
+              </p>
+            )}
 
             {addOpen && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-[#2a2a2e] text-xs">

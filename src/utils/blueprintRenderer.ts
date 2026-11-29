@@ -3555,6 +3555,7 @@ export type CutItemCategory =
   | 'Infill & Pickets'
   | 'Caps, Leaves & Ornamental'
   | 'Hardware & Signage'
+  | 'Sheet & Plate Stock'
   | 'Finish & Shop Prep';
 
 export interface DetailedCutItem {
@@ -3591,9 +3592,28 @@ function fmtDecIn(feet: number): string {
   return `${(feet * 12).toFixed(1)}"`;
 }
 
-export function buildDetailedCutList(state: ConfiguratorState): DetailedCutSummary {
+export interface PlasmaCutListInput {
+  enabled: boolean;
+  widthIn: number;
+  heightIn: number;
+  thicknessIn: number;
+  label: string;
+  islandCount: number;
+  thinWebCount: number;
+}
+
+export function buildDetailedCutList(
+  state: ConfiguratorState,
+  plasmaPlate?: PlasmaCutListInput | null,
+): DetailedCutSummary {
   const { catalog } = getActiveSupplierSpecs(state);
-  if (!state.hasPiece) {
+  const hasPlasma = Boolean(
+    plasmaPlate &&
+      plasmaPlate.enabled &&
+      plasmaPlate.widthIn > 0 &&
+      plasmaPlate.heightIn > 0,
+  );
+  if (!state.hasPiece && !hasPlasma) {
     return {
       supplierName: catalog.name,
       finishSpec: 'No piece configured',
@@ -3603,6 +3623,35 @@ export function buildDetailedCutList(state: ConfiguratorState): DetailedCutSumma
         linearFeet: 0,
         estimated20FtSticks: 0,
         sheetSqFt: 0,
+        fittingsCount: 0,
+      },
+    };
+  }
+  if (!state.hasPiece && hasPlasma && plasmaPlate) {
+    const plateAreaSqFt = +((plasmaPlate.widthIn * plasmaPlate.heightIn) / 144).toFixed(2);
+    const items: DetailedCutItem[] = [
+      {
+        tag: 'A',
+        category: 'Sheet & Plate Stock',
+        part: `Plasma Cut Steel Plate — ${plasmaPlate.label || 'Custom Cutout'}`,
+        stockProfile: `${plasmaPlate.thicknessIn}" Steel Plate (grade NEEDING RAY'S MEASUREMENT)`,
+        qty: '1 plate',
+        cutLength: `${plasmaPlate.widthIn.toFixed(2)}" × ${plasmaPlate.heightIn.toFixed(2)}"`,
+        totalMeasure: `${plateAreaSqFt} sq ft`,
+        notes: `Kerf & min bridge width NEEDING RAY'S MEASUREMENT${
+          plasmaPlate.islandCount > 0 ? ` · ${plasmaPlate.islandCount} floating island(s)` : ''
+        }${plasmaPlate.thinWebCount > 0 ? ` · ${plasmaPlate.thinWebCount} thin web check(s)` : ''}`,
+      },
+    ];
+    return {
+      supplierName: catalog.name,
+      finishSpec: 'Standalone Plasma Cut Plate (concept)',
+      items,
+      totals: {
+        lineItems: items.length,
+        linearFeet: 0,
+        estimated20FtSticks: 0,
+        sheetSqFt: plateAreaSqFt,
         fittingsCount: 0,
       },
     };
@@ -4150,6 +4199,23 @@ export function buildDetailedCutList(state: ConfiguratorState): DetailedCutSumma
       cutLength: 'Scaled to center bay',
       totalMeasure: '1 assembly',
       notes: state.sampleArt.needsConversion ? 'Manual shop conversion' : 'CNC plasma / laser vector',
+    });
+  }
+
+  // Active 3D Extruded Plasma Cutout Steel Plate
+  if (hasPlasma && plasmaPlate) {
+    const plateAreaSqFt = +((plasmaPlate.widthIn * plasmaPlate.heightIn) / 144).toFixed(2);
+    sheetSqFt += plateAreaSqFt;
+    rawItems.push({
+      category: 'Sheet & Plate Stock',
+      part: `Plasma Cut Steel Plate — ${plasmaPlate.label || 'Custom Cutout'}`,
+      stockProfile: `${plasmaPlate.thicknessIn}" Steel Plate (grade NEEDING RAY'S MEASUREMENT)`,
+      qty: '1 plate',
+      cutLength: `${plasmaPlate.widthIn.toFixed(2)}" × ${plasmaPlate.heightIn.toFixed(2)}"`,
+      totalMeasure: `${plateAreaSqFt} sq ft`,
+      notes: `Kerf & min bridge width NEEDING RAY'S MEASUREMENT${
+        plasmaPlate.islandCount > 0 ? ` · ${plasmaPlate.islandCount} floating island(s)` : ''
+      }${plasmaPlate.thinWebCount > 0 ? ` · ${plasmaPlate.thinWebCount} thin web check(s)` : ''}`,
     });
   }
 

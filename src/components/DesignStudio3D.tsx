@@ -12,9 +12,11 @@ import {
   useState,
 } from 'react';
 import {
+  AlertTriangle,
   Box,
   Camera,
   Check,
+  ChevronDown,
   ClipboardList,
   Compass,
   Copy,
@@ -23,7 +25,9 @@ import {
   EyeOff,
   FileCode2,
   FileText,
+  Flame,
   FolderOpen,
+  Gauge,
   Grid2x2,
   ImagePlus,
   Layers,
@@ -50,6 +54,7 @@ import {
   Upload,
   Video,
   VideoOff,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
@@ -71,10 +76,23 @@ import {
   loadPortfolioEntryAsDataUrl,
 } from '../portfolio/portfolioCatalogBridge';
 import {
+  DrawToolType,
   SheetExtraModel,
   SubmittalDrawingSheet,
   computeEngineeringMetrics,
 } from './SubmittalDrawingSheet';
+import { SupportFocusMode, ToolingView } from './ToolingView';
+import {
+  DimensionTrustLevel,
+  DrawingDescriptionSheet,
+} from './DrawingDescriptionSheet';
+import {
+  PLASMA_PLACEHOLDER_MIN_WEB_IN,
+  PlasmaCutAnalysis,
+  PlasmaLetterStyle,
+  analyzePlasmaImageElement,
+  analyzePlasmaTypedText,
+} from '../utils/plasmaCutGeometry';
 import { isHeicFile } from '../utils/photoDeskew';
 import {
   PhotoDimension,
@@ -160,6 +178,8 @@ export type StudioTab =
   | '3d'
   | 'deskew'
   | 'submittal'
+  | 'drawing-description'
+  | 'tooling'
   | '2d'
   | 'sign'
   | 'technical'
@@ -453,6 +473,55 @@ export function DesignStudio3D({
     [],
   );
 
+  // Top-bar Tools drop-down menu & active tool panels (never resets workspace piece or backdrop)
+  const [openToolDropdown, setOpenToolDropdown] = useState<
+    'measure' | 'draw' | 'fabricate' | 'support' | null
+  >(null);
+  const toolsBarRef = useRef<HTMLDivElement | null>(null);
+  const [activeMeasureTool, setActiveMeasureTool] = useState<
+    'tape' | 'calipers' | 'angle' | 'level' | null
+  >(null);
+  const [activeDrawTool, setActiveDrawTool] = useState<DrawToolType | null>(null);
+  const [activeFabricateTool, setActiveFabricateTool] = useState<
+    'plasma-cut' | 'weld' | 'grind' | 'drill' | null
+  >(null);
+  const [supportFocusMode, setSupportFocusMode] =
+    useState<SupportFocusMode>('tooling');
+
+  // Measure & Fabricate helper readouts
+  const [caliperSampleIn, setCaliperSampleIn] = useState(0.1875);
+  const [angleFinderDeg, setAngleFinderDeg] = useState(45);
+  const [weldProcess, setWeldProcess] = useState<
+    'MIG' | 'TIG-Alum' | 'TIG-Steel' | 'Stick'
+  >('MIG');
+  const [grindGrit, setGrindGrit] = useState<
+    '40-flap' | '60-flap' | '80-flap' | '120-finish'
+  >('60-flap');
+  const [drillDiaIn, setDrillDiaIn] = useState(0.375);
+  const [drillSfm, setDrillSfm] = useState(70);
+
+  // Plasma Cut 3D Extruded Steel Plate Tool state
+  const [plasmaCutEnabled, setPlasmaCutEnabled] = useState(false);
+  const [plasmaInputSource, setPlasmaInputSource] = useState<'type' | 'upload'>('type');
+  const [plasmaText, setPlasmaText] = useState('RAY');
+  const [plasmaLetterStyle, setPlasmaLetterStyle] =
+    useState<PlasmaLetterStyle>('block-stencil');
+  const [plasmaLetterHeightIn, setPlasmaLetterHeightIn] = useState(7.5);
+  const [plasmaPlateWIn, setPlasmaPlateWIn] = useState(24);
+  const [plasmaPlateHIn, setPlasmaPlateHIn] = useState(12);
+  const [plasmaPlateThicknessIn, setPlasmaPlateThicknessIn] = useState(0.1875);
+  const [plasmaPlacement, setPlasmaPlacement] = useState<'front' | 'standalone'>('front');
+  const [plasmaUploadUrl, setPlasmaUploadUrl] = useState<string | null>(null);
+  const [plasmaUploadLabel, setPlasmaUploadLabel] = useState<string>('');
+  const [plasmaThresh, setPlasmaThresh] = useState(130);
+  const [plasmaInvert, setPlasmaInvert] = useState(false);
+  const [plasmaBridgeIslands, setPlasmaBridgeIslands] = useState(true);
+  const [plasmaAnalysis, setPlasmaAnalysis] = useState<PlasmaCutAnalysis | null>(null);
+  const [plasmaUploadNotice, setPlasmaUploadNotice] = useState('');
+  const [drawingDescTrust, setDrawingDescTrust] =
+    useState<DimensionTrustLevel>('ASSUMED');
+  const plasmaUploadInputRef = useRef<HTMLInputElement | null>(null);
+
   const [status, setStatus] = useState<{
     text: string;
     kind: '' | 'ok' | 'warn';
@@ -495,14 +564,35 @@ export function DesignStudio3D({
   const isCutListView = studioTab === 'cutlist';
   const isDeskewView = studioTab === 'deskew';
   const isSubmittalView = studioTab === 'submittal';
+  const isDrawingDescriptionView = studioTab === 'drawing-description';
+  const isToolingView = studioTab === 'tooling';
   const is3DViewportActive =
     !is2DView &&
     !isTechView &&
     !isIsoView &&
     !isCutListView &&
     !isDeskewView &&
-    !isSubmittalView;
-  const detailedCutList = useMemo(() => buildDetailedCutList(config), [config]);
+    !isSubmittalView &&
+    !isDrawingDescriptionView &&
+    !isToolingView;
+  const detailedCutList = useMemo(
+    () =>
+      buildDetailedCutList(
+        config,
+        plasmaCutEnabled && plasmaAnalysis
+          ? {
+              enabled: true,
+              widthIn: plasmaAnalysis.plateWidthIn,
+              heightIn: plasmaAnalysis.plateHeightIn,
+              thicknessIn: plasmaAnalysis.plateThicknessIn,
+              label: plasmaAnalysis.label,
+              islandCount: plasmaAnalysis.islandCount,
+              thinWebCount: plasmaAnalysis.thinWebCount,
+            }
+          : null,
+      ),
+    [config, plasmaCutEnabled, plasmaAnalysis],
+  );
   const engMetrics = useMemo(() => computeEngineeringMetrics(config), [config]);
 
   const allSignFonts = useMemo(() => {
@@ -673,6 +763,104 @@ export function DesignStudio3D({
     }, 240);
     return () => window.clearTimeout(t);
   }, [menusHidden]);
+
+  // Close Tools dropdown menus on outside click or Escape
+  useEffect(() => {
+    if (!openToolDropdown) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (toolsBarRef.current && !toolsBarRef.current.contains(e.target as Node)) {
+        setOpenToolDropdown(null);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenToolDropdown(null);
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [openToolDropdown]);
+
+  // Compute & push 3D Extruded Steel Plasma Cutout Plate without touching active model or camera
+  useEffect(() => {
+    if (!plasmaCutEnabled) {
+      sceneRef.current?.setPlasmaCutoutPlate(null);
+      return;
+    }
+    if (plasmaInputSource === 'type') {
+      const next = analyzePlasmaTypedText({
+        text: plasmaText,
+        letterStyle: plasmaLetterStyle,
+        letterHeightIn: plasmaLetterHeightIn,
+        plateWidthIn: plasmaPlateWIn,
+        plateHeightIn: plasmaPlateHIn,
+        plateThicknessIn: plasmaPlateThicknessIn,
+      });
+      setPlasmaAnalysis(next);
+      sceneRef.current?.setPlasmaCutoutPlate({
+        enabled: true,
+        widthIn: next.plateWidthIn,
+        heightIn: next.plateHeightIn,
+        thicknessIn: next.plateThicknessIn,
+        loopsNorm: next.loopsNorm,
+        placement: plasmaPlacement,
+      });
+      return;
+    }
+
+    if (!plasmaUploadUrl) {
+      setPlasmaAnalysis(null);
+      sceneRef.current?.setPlasmaCutoutPlate(null);
+      return;
+    }
+
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      const next = analyzePlasmaImageElement({
+        img,
+        label: plasmaUploadLabel || 'Uploaded Cutout',
+        threshold: plasmaThresh,
+        invert: plasmaInvert,
+        bridgeIslands: plasmaBridgeIslands,
+        plateWidthIn: plasmaPlateWIn,
+        plateHeightIn: plasmaPlateHIn,
+        plateThicknessIn: plasmaPlateThicknessIn,
+      });
+      setPlasmaAnalysis(next);
+      sceneRef.current?.setPlasmaCutoutPlate({
+        enabled: true,
+        widthIn: next.plateWidthIn,
+        heightIn: next.plateHeightIn,
+        thicknessIn: next.plateThicknessIn,
+        loopsNorm: next.loopsNorm,
+        placement: plasmaPlacement,
+      });
+    };
+    img.src = plasmaUploadUrl;
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    plasmaCutEnabled,
+    plasmaInputSource,
+    plasmaText,
+    plasmaLetterStyle,
+    plasmaLetterHeightIn,
+    plasmaPlateWIn,
+    plasmaPlateHIn,
+    plasmaPlateThicknessIn,
+    plasmaPlacement,
+    plasmaUploadUrl,
+    plasmaUploadLabel,
+    plasmaThresh,
+    plasmaInvert,
+    plasmaBridgeIslands,
+  ]);
 
   // Sync Live Portal options (swing test, explode view, stage backdrop, shadow, tilt, lighting)
   useEffect(() => {
@@ -1232,7 +1420,7 @@ export function DesignStudio3D({
     if (!file) return;
     if (isHeicFile(file)) {
       setStatus({
-        text: 'HEIC / HEIF photos are not supported directly in standard web browsers. Export or save as JPG or PNG first.',
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
         kind: 'warn',
       });
       return;
@@ -1242,7 +1430,7 @@ export function DesignStudio3D({
       /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
     if (!isImageMime) {
       setStatus({
-        text: 'Please choose an image file (JPG, PNG, WebP, etc.) for 3D relief interpretation.',
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
         kind: 'warn',
       });
       return;
@@ -1251,7 +1439,7 @@ export function DesignStudio3D({
     const reader = new FileReader();
     reader.onerror = () => {
       setStatus({
-        text: 'Could not read that photo in the browser. Try another image file.',
+        text: `Could not read "${file.name}" in the browser. Try another image file.`,
         kind: 'warn',
       });
     };
@@ -1259,7 +1447,7 @@ export function DesignStudio3D({
       const result = typeof reader.result === 'string' ? reader.result : '';
       if (!result.startsWith('data:image/')) {
         setStatus({
-          text: 'That file did not load as a valid browser image. Try a JPG, PNG, or WebP photo.',
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
           kind: 'warn',
         });
         return;
@@ -1268,7 +1456,7 @@ export function DesignStudio3D({
       probe.onload = () => {
         if (probe.naturalWidth <= 0 || probe.naturalHeight <= 0) {
           setStatus({
-            text: 'The uploaded image appears empty or unreadable.',
+            text: `"${file.name}" appears empty or unreadable.`,
             kind: 'warn',
           });
           return;
@@ -1289,7 +1477,7 @@ export function DesignStudio3D({
       };
       probe.onerror = () => {
         setStatus({
-          text: 'Could not decode that image file — try a standard JPG, PNG, or WebP photo.',
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
           kind: 'warn',
         });
       };
@@ -1318,20 +1506,42 @@ export function DesignStudio3D({
     if (!file) return;
     if (isHeicFile(file)) {
       setStatus({
-        text: 'HEIC / HEIF site photos cannot be decoded directly by standard browsers. Convert to JPG or PNG first.',
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+        kind: 'warn',
+      });
+      return;
+    }
+    const isImageMime =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
+    if (!isImageMime) {
+      setStatus({
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
         kind: 'warn',
       });
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      setStatus({
+        text: `Could not read "${file.name}" in the browser.`,
+        kind: 'warn',
+      });
+    };
     reader.onload = () => {
       const res = typeof reader.result === 'string' ? reader.result : '';
-      if (!res.startsWith('data:image/')) return;
+      if (!res.startsWith('data:image/')) {
+        setStatus({
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+          kind: 'warn',
+        });
+        return;
+      }
       const probe = new Image();
       probe.onload = () => {
         if (probe.naturalWidth <= 0 || probe.naturalHeight <= 0) {
           setStatus({
-            text: 'The uploaded image appears empty or unreadable.',
+            text: `"${file.name}" appears empty or unreadable.`,
             kind: 'warn',
           });
           return;
@@ -1369,7 +1579,7 @@ export function DesignStudio3D({
       };
       probe.onerror = () => {
         setStatus({
-          text: 'Could not decode that image file — try a standard JPG, PNG, or WebP photo.',
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
           kind: 'warn',
         });
       };
@@ -1436,22 +1646,138 @@ export function DesignStudio3D({
     if (!file) return;
     if (isHeicFile(file)) {
       setStatus({
-        text: 'HEIC images must be converted to JPG/PNG/SVG for the plasma cutout & art-insert panel.',
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+        kind: 'warn',
+      });
+      return;
+    }
+    const isImageMime =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
+    if (!isImageMime) {
+      setStatus({
+        text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
         kind: 'warn',
       });
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      setStatus({
+        text: `Could not read "${file.name}" in the browser.`,
+        kind: 'warn',
+      });
+    };
     reader.onload = () => {
       const res = typeof reader.result === 'string' ? reader.result : '';
-      if (!res.startsWith('data:image/')) return;
-      setArtPortalImgUrl(res);
-      setArtPortalFileName(file.name);
-      setArtPortalEnabled(true);
-      setStatus({
-        text: `Loaded "${file.name}" into Art-Insert Panel (${artPortalMode === 'plasma_cut' ? 'Plasma Cutout' : artPortalMode === 'relief' ? '3D Relief' : 'Infill Face'}).`,
-        kind: 'ok',
-      });
+      if (!res.startsWith('data:image/')) {
+        setStatus({
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+          kind: 'warn',
+        });
+        return;
+      }
+      const probe = new Image();
+      probe.onload = () => {
+        setArtPortalImgUrl(res);
+        setArtPortalFileName(file.name);
+        setArtPortalEnabled(true);
+        setStatus({
+          text: `Loaded "${file.name}" into Art-Insert Panel (${artPortalMode === 'plasma_cut' ? 'Plasma Cutout' : artPortalMode === 'relief' ? '3D Relief' : 'Infill Face'}).`,
+          kind: 'ok',
+        });
+      };
+      probe.onerror = () => {
+        setStatus({
+          text: `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+          kind: 'warn',
+        });
+      };
+      probe.src = res;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePlasmaPlateImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    // Support plain text (.txt) files directly as Plasma Cut TYPE text input
+    if (file.type === 'text/plain' || /\.txt$/i.test(file.name)) {
+      try {
+        const rawText = (await file.text()).replace(/\s+/g, ' ').trim().slice(0, 22);
+        if (!rawText) {
+          const msg = `"${file.name}" is empty — type a word or choose a non-empty text or image file for Plasma Cut.`;
+          setPlasmaUploadNotice(msg);
+          setStatus({ text: msg, kind: 'warn' });
+          return;
+        }
+        setPlasmaUploadNotice('');
+        setPlasmaText(rawText);
+        setPlasmaInputSource('type');
+        setPlasmaCutEnabled(true);
+        setStatus({
+          text: `Loaded text "${rawText}" from "${file.name}" into Plasma Cut TYPE input.`,
+          kind: 'ok',
+        });
+      } catch {
+        const msg = `Could not read "${file.name}" cleanly.`;
+        setPlasmaUploadNotice(msg);
+        setStatus({ text: msg, kind: 'warn' });
+      }
+      return;
+    }
+
+    if (isHeicFile(file)) {
+      const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
+      setPlasmaUploadNotice(msg);
+      setStatus({ text: msg, kind: 'warn' });
+      return;
+    }
+
+    const isImageOrSvg =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
+    if (!isImageOrSvg) {
+      const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
+      setPlasmaUploadNotice(msg);
+      setStatus({ text: msg, kind: 'warn' });
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onerror = () => {
+      const msg = `Could not read "${file.name}" in the browser.`;
+      setPlasmaUploadNotice(msg);
+      setStatus({ text: msg, kind: 'warn' });
+    };
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      if (!res.startsWith('data:image/')) {
+        const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
+        setPlasmaUploadNotice(msg);
+        setStatus({ text: msg, kind: 'warn' });
+        return;
+      }
+      const probe = new Image();
+      probe.onload = () => {
+        setPlasmaUploadNotice('');
+        setPlasmaUploadUrl(res);
+        setPlasmaUploadLabel(file.name);
+        setPlasmaInputSource('upload');
+        setPlasmaCutEnabled(true);
+        setStatus({
+          text: `Loaded "${file.name}" into 3D Plasma Cut steel plate (using brightness luminance threshold).`,
+          kind: 'ok',
+        });
+      };
+      probe.onerror = () => {
+        const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
+        setPlasmaUploadNotice(msg);
+        setStatus({ text: msg, kind: 'warn' });
+      };
+      probe.src = res;
     };
     reader.readAsDataURL(file);
   };
@@ -1665,8 +1991,8 @@ export function DesignStudio3D({
         });
       } else {
         setStatus({
-          text: `Attached "${parsed.fileName}" — stored as a reference — needs conversion to use in the model.`,
-          kind: 'ok',
+          text: `"${parsed.fileName}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table. Stored as a downloadable reference.`,
+          kind: 'warn',
         });
       }
     } catch (err) {
@@ -1708,9 +2034,9 @@ export function DesignStudio3D({
       setConfig((prev) => ({ ...prev, signPicture: parsed }));
       setStatus({
         text: parsed.needsConversion
-          ? `Attached "${parsed.fileName}" to Sign Frame — stored as a reference — needs conversion to use in the model.`
+          ? `"${parsed.fileName}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table. Stored as a downloadable reference.`
           : `Placed "${parsed.fileName}" on Sign Frame face — move or resize below.`,
-        kind: 'ok',
+        kind: parsed.needsConversion ? 'warn' : 'ok',
       });
     } finally {
       setUploadingSignPic(false);
@@ -2212,18 +2538,35 @@ export function DesignStudio3D({
   };
 
   const handleDownloadDxf = () => {
-    if (!config.hasPiece) {
+    const hasPlasmaDxf = Boolean(plasmaCutEnabled && plasmaAnalysis);
+    if (!config.hasPiece && !hasPlasmaDxf) {
       setStatus({
-        text: 'No piece configured yet. Select a piece type or click "Load sample gate" before downloading DXF.',
+        text: 'No piece configured yet. Select a piece type, enable Plasma Cut, or click "Load sample gate" before downloading DXF.',
         kind: 'warn',
       });
       return;
     }
-    const { content, entityCount, widthIn, heightIn } = generateCutDxf(config);
+    const { content, entityCount, widthIn, heightIn } = generateCutDxf(
+      config,
+      hasPlasmaDxf && plasmaAnalysis
+        ? {
+            enabled: true,
+            widthIn: plasmaAnalysis.plateWidthIn,
+            heightIn: plasmaAnalysis.plateHeightIn,
+            loopsNorm: plasmaAnalysis.loopsNorm,
+            label: plasmaAnalysis.label,
+          }
+        : null,
+    );
     const blob = new Blob([content], { type: 'application/dxf' });
-    downloadBlob(blob, `rays-ironworks-${config.piece}-cut.dxf`);
+    downloadBlob(
+      blob,
+      config.hasPiece
+        ? `rays-ironworks-${config.piece}-cut.dxf`
+        : 'rays-ironworks-plasma-plate-cut.dxf',
+    );
     setStatus({
-      text: `DXF file saved for CNC plasma table (${widthIn}" × ${heightIn}", ${entityCount} vector entities on CUT layer).`,
+      text: `DXF file saved for CNC plasma table (${widthIn}" × ${heightIn}", ${entityCount} vector entities on CUT layer${hasPlasmaDxf ? ' including Plasma Cut plate contours' : ''}).`,
       kind: 'ok',
     });
   };
@@ -2685,7 +3028,8 @@ export function DesignStudio3D({
   };
 
   const handleDownloadCutListCsv = () => {
-    if (!config.hasPiece) {
+    const hasPlasmaRows = plasmaCutEnabled && Boolean(plasmaAnalysis);
+    if (!config.hasPiece && !hasPlasmaRows) {
       setStatus({
         text: 'No pieces yet. Select a piece type or click "Load sample gate" before exporting the cut list CSV.',
         kind: 'warn',
@@ -2720,7 +3064,8 @@ export function DesignStudio3D({
     );
     const csv = [headers.join(','), ...rows].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    downloadBlob(blob, `rays-ironworks-${config.piece}-material-cut-list.csv`);
+    const pieceSlug = config.hasPiece ? config.piece : 'plasma-plate';
+    downloadBlob(blob, `rays-ironworks-${pieceSlug}-material-cut-list.csv`);
     setStatus({
       text: `Exported ${detailedCutList.items.length} itemized cut list rows as CSV.`,
       kind: 'ok',
@@ -2729,8 +3074,9 @@ export function DesignStudio3D({
 
   return (
     <div className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-4 sm:p-6 mt-7 relative">
-      {/* Slim Floating "Show menus" restore pill when retracted on non-canvas panes (Deskew / Submittal) */}
-      {menusHidden && (isDeskewView || isSubmittalView) && (
+      {/* Slim Floating "Show menus" restore pill when retracted on non-canvas panes (Deskew / Submittal / Drawing Description / Tooling) */}
+      {menusHidden &&
+        (isDeskewView || isSubmittalView || isDrawingDescriptionView || isToolingView) && (
         <button
           type="button"
           onClick={() => setMenusHidden(false)}
@@ -2942,6 +3288,20 @@ export function DesignStudio3D({
           <button
             type="button"
             role="tab"
+            aria-selected={studioTab === 'drawing-description'}
+            onClick={() => setStudioTab('drawing-description')}
+            className={`inline-flex items-center gap-1.5 font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+              studioTab === 'drawing-description'
+                ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                : 'bg-[#141416] text-[#e2ded5] border-[#c9883d]/45 hover:border-[#e8a317]'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+            Drawing Description
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={studioTab === '2d'}
             onClick={() => setStudioTab('2d')}
             className={`font-display uppercase tracking-[0.06em] text-sm px-3.5 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
@@ -3037,6 +3397,305 @@ export function DesignStudio3D({
             Drawings
           </button>
         </nav>
+
+        {/* ROW 3: Tools Drop-Down Menu System (Measure | Draw | Fabricate | Support) */}
+        <div
+          ref={toolsBarRef}
+          className="flex flex-wrap items-center gap-2 px-4 sm:px-6 py-2 bg-[#141418] border-t border-[#2a2a2e] relative"
+        >
+          <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-[0.08em] text-[#e8a317] mr-1">
+            <Wrench className="w-3.5 h-3.5" aria-hidden="true" />
+            Tools
+          </span>
+
+          {/* 1. Measure Drop-Down */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openToolDropdown === 'measure'}
+              onClick={() =>
+                setOpenToolDropdown((cur) => (cur === 'measure' ? null : 'measure'))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+                openToolDropdown === 'measure' || activeMeasureTool !== null
+                  ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                  : 'bg-[#18181b] text-[#e2ded5] border-[#2a2a2e] hover:border-[#c9883d]'
+              }`}
+            >
+              <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+              Measure
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {openToolDropdown === 'measure' && (
+              <div
+                role="menu"
+                className="absolute left-0 top-full mt-1 w-60 rounded-lg border border-[#3f3f46] bg-[#101014] shadow-2xl p-1.5 z-[70] space-y-0.5"
+              >
+                {(
+                  [
+                    { id: 'tape', label: 'Tape Measure', sub: '3D point-to-point (in + mm)' },
+                    { id: 'calipers', label: 'Calipers', sub: 'Stock & bar check (in + mm)' },
+                    { id: 'angle', label: 'Angle Finder', sub: 'Miters, bevels & pitch (°)' },
+                    { id: 'level', label: 'Level', sub: 'Plumb & grade tilt check' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActiveMeasureTool(item.id);
+                      if (item.id === 'tape') {
+                        setInteractionMode('measure');
+                      }
+                      if (!is3DViewportActive && !is2DView && !isTechView) {
+                        setStudioTab('3d');
+                      }
+                      setOpenToolDropdown(null);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                      activeMeasureTool === item.id
+                        ? 'bg-[#c9883d]/25 text-[#e8a317] font-semibold'
+                        : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                    }`}
+                  >
+                    <div className="font-semibold">{item.label}</div>
+                    <div className="text-[10px] text-[#a8a29a]">{item.sub}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 2. Draw Drop-Down */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openToolDropdown === 'draw'}
+              onClick={() =>
+                setOpenToolDropdown((cur) => (cur === 'draw' ? null : 'draw'))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+                openToolDropdown === 'draw' || activeDrawTool !== null
+                  ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                  : 'bg-[#18181b] text-[#e2ded5] border-[#2a2a2e] hover:border-[#c9883d]'
+              }`}
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              Draw
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {openToolDropdown === 'draw' && (
+              <div
+                role="menu"
+                className="absolute left-0 top-full mt-1 w-64 rounded-lg border border-[#3f3f46] bg-[#101014] shadow-2xl p-1.5 z-[70] space-y-0.5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setStudioTab('drawing-description');
+                    setOpenToolDropdown(null);
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                    studioTab === 'drawing-description'
+                      ? 'bg-[#c9883d]/25 text-[#e8a317] font-semibold'
+                      : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                  }`}
+                >
+                  <div className="font-semibold">Drawing Description</div>
+                  <div className="text-[10px] text-[#a8a29a]">
+                    Finished elevation, spec block, trust &amp; revisions
+                  </div>
+                </button>
+                {(
+                  [
+                    { id: 'dimension', label: 'Dimension', sub: 'Opening & diagonal callouts' },
+                    { id: 'section', label: 'Section View', sub: 'Post embed & ground clearance' },
+                    { id: 'detail', label: 'Detail View', sub: 'Corner miter & weld detail' },
+                    { id: 'titleblock', label: 'Title Block', sub: 'Job name, drawing # & rev' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActiveDrawTool(item.id);
+                      setStudioTab('submittal');
+                      setOpenToolDropdown(null);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                      activeDrawTool === item.id
+                        ? 'bg-[#c9883d]/25 text-[#e8a317] font-semibold'
+                        : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                    }`}
+                  >
+                    <div className="font-semibold">{item.label}</div>
+                    <div className="text-[10px] text-[#a8a29a]">{item.sub}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Fabricate Drop-Down */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openToolDropdown === 'fabricate'}
+              onClick={() =>
+                setOpenToolDropdown((cur) => (cur === 'fabricate' ? null : 'fabricate'))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+                openToolDropdown === 'fabricate' || activeFabricateTool !== null
+                  ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                  : 'bg-[#18181b] text-[#e2ded5] border-[#2a2a2e] hover:border-[#c9883d]'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+              Fabricate
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {openToolDropdown === 'fabricate' && (
+              <div
+                role="menu"
+                className="absolute left-0 top-full mt-1 w-64 rounded-lg border border-[#3f3f46] bg-[#101014] shadow-2xl p-1.5 z-[70] space-y-0.5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setActiveFabricateTool('plasma-cut');
+                    setPlasmaCutEnabled(true);
+                    if (!is3DViewportActive) setStudioTab('3d');
+                    setOpenToolDropdown(null);
+                  }}
+                  className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                    activeFabricateTool === 'plasma-cut'
+                      ? 'bg-[#c9883d]/25 text-[#e8a317] font-semibold'
+                      : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                  }`}
+                >
+                  <div className="font-semibold">Plasma Cut</div>
+                  <div className="text-[10px] text-[#a8a29a]">
+                    TYPE + UPLOAD 3D extruded steel cutout
+                  </div>
+                </button>
+                {(
+                  [
+                    { id: 'weld', label: 'Weld', sub: 'MIG/TIG settings & AWS spec check' },
+                    { id: 'grind', label: 'Grind', sub: 'Blend welds, flap discs & finish' },
+                    { id: 'drill', label: 'Drill', sub: 'Hole prep, RPM & cutter rack' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setActiveFabricateTool(item.id);
+                      if (!is3DViewportActive) setStudioTab('3d');
+                      setOpenToolDropdown(null);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                      activeFabricateTool === item.id
+                        ? 'bg-[#c9883d]/25 text-[#e8a317] font-semibold'
+                        : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                    }`}
+                  >
+                    <div className="font-semibold">{item.label}</div>
+                    <div className="text-[10px] text-[#a8a29a]">{item.sub}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 4. Support Drop-Down */}
+          <div className="relative">
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={openToolDropdown === 'support'}
+              onClick={() =>
+                setOpenToolDropdown((cur) => (cur === 'support' ? null : 'support'))
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-semibold cursor-pointer ${
+                openToolDropdown === 'support' || studioTab === 'tooling'
+                  ? 'bg-[#38bdf8] text-[#091526] border-[#38bdf8]'
+                  : 'bg-[#18181b] text-[#7dd3fc] border-[#38bdf8]/40 hover:border-[#38bdf8]'
+              }`}
+            >
+              <Gauge className="w-3.5 h-3.5" aria-hidden="true" />
+              Support
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+            {openToolDropdown === 'support' && (
+              <div
+                role="menu"
+                className="absolute left-0 top-full mt-1 w-60 rounded-lg border border-[#3f3f46] bg-[#101014] shadow-2xl p-1.5 z-[70] space-y-0.5"
+              >
+                {(
+                  [
+                    {
+                      id: 'tooling',
+                      label: 'Tooling Lessons',
+                      sub: '12 topics · 26 shop lessons & buy order',
+                    },
+                    {
+                      id: 'shooting-guide',
+                      label: 'Shooting Guide',
+                      sub: 'Site photo & calibration guide',
+                    },
+                    {
+                      id: 'help',
+                      label: 'Help',
+                      sub: 'Shortcuts, tools & honesty rules',
+                    },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setSupportFocusMode(item.id);
+                      setStudioTab('tooling');
+                      setOpenToolDropdown(null);
+                    }}
+                    className={`w-full text-left px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                      studioTab === 'tooling' && supportFocusMode === item.id
+                        ? 'bg-[#38bdf8]/20 text-[#7dd3fc] font-semibold'
+                        : 'text-[#e2ded5] hover:bg-[#1f1f24]'
+                    }`}
+                  >
+                    <div className="font-semibold">{item.label}</div>
+                    <div className="text-[10px] text-[#a8a29a]">{item.sub}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {plasmaCutEnabled && (
+            <span className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#1c1a16] border border-[#c9883d]/60 text-[11px] text-[#e8a317]">
+              <span>
+                Plasma Cut Active: {plasmaPlateWIn}&quot;×{plasmaPlateHIn}&quot;
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveFabricateTool('plasma-cut')}
+                className="underline text-[#7dd3fc] bg-transparent border-0 p-0 text-[11px] cursor-pointer"
+              >
+                Edit
+              </button>
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Studio intro — plain description under the shell */}
@@ -3115,6 +3774,22 @@ export function DesignStudio3D({
               <Printer className="w-4 h-4 shrink-0" aria-hidden="true" />
               Printable Multi-Model Spec Sheet
             </button>
+            <button
+              type="button"
+              onClick={() =>
+                setStudioTab((cur) =>
+                  cur === 'drawing-description' ? '3d' : 'drawing-description',
+                )
+              }
+              className={`inline-flex items-center gap-2 font-display uppercase tracking-[0.08em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                studioTab === 'drawing-description'
+                  ? 'bg-[#e8a317] text-[#141210] border-[#e8a317] font-bold'
+                  : 'bg-[#141416] text-[#f2efe8] border-[#c9883d]/45 hover:border-[#e8a317]'
+              }`}
+            >
+              <FileText className="w-4 h-4 shrink-0" aria-hidden="true" />
+              Drawing Description
+            </button>
             <span className="text-xs text-[#a8a29a] tabular-nums">
               Live Front Elevation · {formatFeetInches(config.width)} ×{' '}
               {formatFeetInches(config.height)}
@@ -3126,7 +3801,10 @@ export function DesignStudio3D({
                 : ''}
             </span>
           </div>
-          {(studioTab === 'technical' || studioTab === 'deskew' || studioTab === 'submittal') && (
+          {(studioTab === 'technical' ||
+            studioTab === 'deskew' ||
+            studioTab === 'submittal' ||
+            studioTab === 'drawing-description') && (
             <button
               type="button"
               onClick={() => setStudioTab('3d')}
@@ -3204,7 +3882,6 @@ export function DesignStudio3D({
             <input
               ref={sampleArtInputRef}
               type="file"
-              accept="*/*"
               onChange={handleStudioFileUpload}
               className="hidden"
               id="studio-sample-art-input"
@@ -4311,7 +4988,6 @@ export function DesignStudio3D({
                   <input
                     ref={signPictureInputRef}
                     type="file"
-                    accept="*/*"
                     onChange={handleSignPictureUpload}
                     className="hidden"
                     id="sign-design-picture-upload"
@@ -4477,6 +5153,7 @@ export function DesignStudio3D({
               width: Math.max(1, wFt),
               height: Math.max(1, hFt),
             }));
+            setDrawingDescTrust('FROM PHOTO');
             setStudioTab('3d');
           }}
           onStatusMessage={(text, kind) => setStatus({ text, kind })}
@@ -4504,6 +5181,45 @@ export function DesignStudio3D({
           onRemoveExtraModel={(id) =>
             setSheetExtraModels((prev) => prev.filter((m) => m.id !== id))
           }
+          activeDrawTool={activeDrawTool}
+          onSelectDrawTool={setActiveDrawTool}
+          plasmaPlateSummary={
+            plasmaCutEnabled && plasmaAnalysis
+              ? {
+                  enabled: true,
+                  widthIn: plasmaAnalysis.plateWidthIn,
+                  heightIn: plasmaAnalysis.plateHeightIn,
+                  thicknessIn: plasmaAnalysis.plateThicknessIn,
+                  label: plasmaAnalysis.label,
+                  islandCount: plasmaAnalysis.islandCount,
+                }
+              : null
+          }
+        />
+      )}
+
+      {/* PANE 4: Drawing Description Page (Live Front Elevation + Section + Detail Bubbles A/B/C + Spec Block + Trust & Revisions) */}
+      {isDrawingDescriptionView && (
+        <DrawingDescriptionSheet
+          config={config}
+          jobName={sheetJobName}
+          drawingNo={sheetDrawingNo}
+          revision={sheetRevision}
+          onJobNameChange={setSheetJobName}
+          onDrawingNoChange={setSheetDrawingNo}
+          onRevisionChange={setSheetRevision}
+          initialDimensionTrust={drawingDescTrust}
+          onStatusMessage={(text, kind) => setStatus({ text, kind })}
+        />
+      )}
+
+      {/* PANE 5: Tooling Lessons, Shooting Guide & Studio Support */}
+      {isToolingView && (
+        <ToolingView
+          initialFocus={supportFocusMode}
+          onChangeFocus={setSupportFocusMode}
+          onBackToPortal={() => setStudioTab('3d')}
+          onGoToDeskew={() => setStudioTab('deskew')}
         />
       )}
 
@@ -4513,7 +5229,14 @@ export function DesignStudio3D({
           menusHidden && is3DViewportActive
             ? 'grid-cols-1'
             : 'grid-cols-1 lg:grid-cols-[1.35fr_1fr]'
-        } ${isDeskewView || isSubmittalView ? 'hidden' : ''}`}
+        } ${
+          isDeskewView ||
+          isSubmittalView ||
+          isDrawingDescriptionView ||
+          isToolingView
+            ? 'hidden'
+            : ''
+        }`}
       >
         {/* Left: Viewport + Mode Bar / Drawing / Accents + Export Choices */}
         <div className="flex flex-col gap-3">
@@ -4526,7 +5249,6 @@ export function DesignStudio3D({
               <input
                 ref={photo3dInputRef}
                 type="file"
-                accept="image/*"
                 onChange={handlePhotoInputChange}
                 aria-label="Upload a photo to build a 3D relief model"
                 className="sr-only"
@@ -5114,6 +5836,663 @@ export function DesignStudio3D({
             </div>
           )}
 
+          {/* Active Measure Tool Panel (Inches first, Millimeters alongside) */}
+          {!menusHidden && activeMeasureTool && (
+            <div className="bg-[#101622] border border-[#38bdf8]/50 rounded-lg p-3.5 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Ruler className="w-4 h-4 text-[#7dd3fc]" aria-hidden="true" />
+                  <h4 className="font-display uppercase tracking-[0.08em] text-xs text-[#7dd3fc] m-0">
+                    Measure Tool —{' '}
+                    {activeMeasureTool === 'tape'
+                      ? 'Tape Measure'
+                      : activeMeasureTool === 'calipers'
+                        ? 'Digital Calipers'
+                        : activeMeasureTool === 'angle'
+                          ? 'Angle Finder'
+                          : 'Level & Plumb'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveMeasureTool(null)}
+                  className="text-[11px] text-[#a8a29a] hover:text-white bg-transparent border-0 cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+
+              {activeMeasureTool === 'tape' && (
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInteractionMode((cur) => (cur === 'measure' ? 'rotate' : 'measure'))
+                      }
+                      className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                        interactionMode === 'measure'
+                          ? 'bg-[#38bdf8] text-[#091526] border-[#38bdf8]'
+                          : 'bg-[#18181b] text-[#7dd3fc] border-[#38bdf8]/40'
+                      }`}
+                    >
+                      {interactionMode === 'measure'
+                        ? 'Tap 2 points on 3D model (Active)'
+                        : 'Activate 3D Tap-to-Measure'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        sceneRef.current?.clearMeasurePoints();
+                        setMeasureInfo(null);
+                      }}
+                      className="px-2 py-1 rounded border border-[#2a2a2e] bg-[#18181b] text-[#cfc9bf] cursor-pointer"
+                    >
+                      Clear points
+                    </button>
+                    <span className="text-[#e2ded5] tabular-nums ml-auto">
+                      Piece Span:{' '}
+                      <strong>
+                        {(config.width * 12).toFixed(2)}&quot; ({(config.width * 304.8).toFixed(1)} mm)
+                      </strong>{' '}
+                      ×{' '}
+                      <strong>
+                        {(config.height * 12).toFixed(2)}&quot; ({(config.height * 304.8).toFixed(1)} mm)
+                      </strong>
+                    </span>
+                  </div>
+                  <p className="m-0 text-[#bae6fd] tabular-nums">
+                    {measureInfo
+                      ? measureInfo.hasStartOnly
+                        ? 'Start point placed on 3D piece — tap a second point to read distance.'
+                        : `Measured Span: ${measureInfo.inches.toFixed(2)}" (${measureInfo.mm.toFixed(1)} mm) · ${measureInfo.feet.toFixed(2)} ft`
+                      : 'Click two points on the 3D ironwork or Plasma Cut steel plate to read exact span (inches first, mm alongside).'}
+                  </p>
+                </div>
+              )}
+
+              {activeMeasureTool === 'calipers' && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                    <label className="flex flex-col gap-1 text-[#cfc9bf]">
+                      <span>
+                        Caliper Check Reading: <strong className="text-white">{caliperSampleIn.toFixed(3)}&quot;</strong>{' '}
+                        ({(caliperSampleIn * 25.4).toFixed(2)} mm)
+                      </span>
+                      <input
+                        type="range"
+                        min={0.06}
+                        max={2.0}
+                        step={0.005}
+                        value={caliperSampleIn}
+                        onChange={(e) => setCaliperSampleIn(+e.target.value)}
+                        className="accent-[#38bdf8]"
+                      />
+                    </label>
+                    <div className="rounded bg-[#0b0f19] border border-[#2a2a2e] p-2 text-[11px] space-y-0.5 tabular-nums">
+                      <div>
+                        Plate setting:{' '}
+                        <strong>{plasmaPlateThicknessIn.toFixed(4)}&quot;</strong> (
+                        {(plasmaPlateThicknessIn * 25.4).toFixed(2)} mm)
+                      </div>
+                      <div className="text-[#fca5a5]">
+                        Physical caliper calibration status: NEEDING RAY&apos;S MEASUREMENT
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeMeasureTool === 'angle' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                  <label className="flex flex-col gap-1 text-[#cfc9bf]">
+                    <span>
+                      Protractor / Miter Angle: <strong className="text-white">{angleFinderDeg.toFixed(1)}°</strong>{' '}
+                      (Complementary: {(90 - angleFinderDeg).toFixed(1)}°)
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={90}
+                      step={0.5}
+                      value={angleFinderDeg}
+                      onChange={(e) => setAngleFinderDeg(+e.target.value)}
+                      className="accent-[#38bdf8]"
+                    />
+                  </label>
+                  <div className="rounded bg-[#0b0f19] border border-[#2a2a2e] p-2 text-[11px] tabular-nums">
+                    Slope Rise over 12&quot; run (304.8 mm):{' '}
+                    <strong>{(Math.tan((angleFinderDeg * Math.PI) / 180) * 12).toFixed(2)}&quot;</strong> (
+                    {(Math.tan((angleFinderDeg * Math.PI) / 180) * 304.8).toFixed(1)} mm)
+                  </div>
+                </div>
+              )}
+
+              {activeMeasureTool === 'level' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+                  <label className="flex flex-col gap-1 text-[#cfc9bf]">
+                    <span>
+                      Stage / Horizon Tilt Check: <strong className="text-white">{horizonTiltDeg.toFixed(1)}°</strong>
+                    </span>
+                    <input
+                      type="range"
+                      min={-10}
+                      max={10}
+                      step={0.2}
+                      value={horizonTiltDeg}
+                      onChange={(e) => setHorizonTiltDeg(+e.target.value)}
+                      className="accent-[#38bdf8]"
+                    />
+                  </label>
+                  <div className="rounded bg-[#0b0f19] border border-[#2a2a2e] p-2 text-[11px] tabular-nums">
+                    <div>
+                      Drop over {(config.width * 12).toFixed(1)}&quot; ({(config.width * 304.8).toFixed(0)} mm) span:{' '}
+                      <strong>
+                        {(Math.tan((Math.abs(horizonTiltDeg) * Math.PI) / 180) * config.width * 12).toFixed(2)}&quot;
+                      </strong>{' '}
+                      (
+                      {(Math.tan((Math.abs(horizonTiltDeg) * Math.PI) / 180) * config.width * 304.8).toFixed(1)} mm)
+                    </div>
+                    <div className="text-[#fca5a5]">Jobsite driveway grade: NEEDING RAY&apos;S MEASUREMENT</div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Active Fabricate Tool Panel (Plasma Cut 3D Extruded Plate / Weld / Grind / Drill) */}
+          {!menusHidden && activeFabricateTool && (
+            <div className="bg-[#141418] border border-[#c9883d]/70 rounded-lg p-3.5 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Flame className="w-4 h-4 text-[#e8a317]" aria-hidden="true" />
+                  <h4 className="font-display uppercase tracking-[0.08em] text-xs text-[#e8a317] m-0">
+                    {activeFabricateTool === 'plasma-cut'
+                      ? 'Plasma Cut — 3D Extruded Steel Plate'
+                      : activeFabricateTool === 'weld'
+                        ? 'Weld Setup & Code Reference'
+                        : activeFabricateTool === 'grind'
+                          ? 'Grind & Surface Prep'
+                          : 'Drill & Hole Prep'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveFabricateTool(null)}
+                  className="text-[11px] text-[#a8a29a] hover:text-white bg-transparent border-0 cursor-pointer"
+                >
+                  Close panel
+                </button>
+              </div>
+
+              {activeFabricateTool === 'plasma-cut' && (
+                <div className="space-y-3">
+                  <input
+                    ref={plasmaUploadInputRef}
+                    type="file"
+                    onChange={handlePlasmaPlateImageUpload}
+                    className="hidden"
+                  />
+
+                  {/* Honest Status & Enable Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#9a3412]/70 bg-[#2a120b] px-3 py-2">
+                    <span className="text-[11px] font-bold text-[#fed7aa]">
+                      CONCEPT CUTOUT — NOT SHOP-READY (Kerf &amp; safe bridge width NEEDING RAY&apos;S MEASUREMENT)
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#f2efe8] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={plasmaCutEnabled}
+                          onChange={(e) => setPlasmaCutEnabled(e.target.checked)}
+                          className="w-3.5 h-3.5 accent-[#e8a317]"
+                        />
+                        Show 3D Steel Plate
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPlasmaCutEnabled(false);
+                          setActiveFabricateTool(null);
+                        }}
+                        className="text-[11px] text-[#fca5a5] underline bg-transparent border-0 p-0 cursor-pointer"
+                      >
+                        Remove plate
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Two Inputs Side by Side: TYPE and UPLOAD */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {/* Input 1: TYPE */}
+                    <div
+                      className={`rounded-lg border p-3 space-y-2 ${
+                        plasmaInputSource === 'type'
+                          ? 'border-[#e8a317] bg-[#1a1814]'
+                          : 'border-[#2a2a2e] bg-[#101012]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#e8a317]">
+                          1. TYPE (Word / Name Cutout)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlasmaInputSource('type');
+                            setPlasmaCutEnabled(true);
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                            plasmaInputSource === 'type'
+                              ? 'bg-[#e8a317] text-[#141210]'
+                              : 'bg-[#18181b] text-[#cfc9bf] border border-[#2a2a2e]'
+                          }`}
+                        >
+                          {plasmaInputSource === 'type' ? 'Active Input' : 'Use TYPE'}
+                        </button>
+                      </div>
+
+                      <input
+                        type="text"
+                        aria-label="Word or name to plasma cut"
+                        value={plasmaText}
+                        maxLength={22}
+                        onFocus={() => {
+                          setPlasmaInputSource('type');
+                          setPlasmaCutEnabled(true);
+                        }}
+                        onChange={(e) => {
+                          setPlasmaText(e.target.value);
+                          setPlasmaInputSource('type');
+                          setPlasmaCutEnabled(true);
+                        }}
+                        placeholder="Type word or name (e.g. RAY)"
+                        className="w-full px-2.5 py-1.5 rounded border border-[#2a2a2e] bg-[#0b0b0e] text-white font-bold tracking-[0.06em]"
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-0.5 text-[11px] text-[#cfc9bf]">
+                          <span>Letter Style</span>
+                          <select
+                            value={plasmaLetterStyle}
+                            onChange={(e) => {
+                              setPlasmaLetterStyle(e.target.value as PlasmaLetterStyle);
+                              setPlasmaInputSource('type');
+                              setPlasmaCutEnabled(true);
+                            }}
+                            className="px-2 py-1 rounded bg-[#0b0b0e] border border-[#2a2a2e] text-white"
+                          >
+                            <option value="block-stencil">Block Stencil (Bridged)</option>
+                            <option value="block">Plain Block (Unbridged)</option>
+                            <option value="condensed">Condensed Block</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-0.5 text-[11px] text-[#cfc9bf]">
+                          <span>
+                            Letter Size: {plasmaLetterHeightIn.toFixed(1)}&quot; ({(plasmaLetterHeightIn * 25.4).toFixed(0)} mm)
+                          </span>
+                          <input
+                            type="range"
+                            min={2.5}
+                            max={Math.max(4, plasmaPlateHIn * 0.85)}
+                            step={0.5}
+                            value={plasmaLetterHeightIn}
+                            onChange={(e) => {
+                              setPlasmaLetterHeightIn(+e.target.value);
+                              setPlasmaInputSource('type');
+                              setPlasmaCutEnabled(true);
+                            }}
+                            className="accent-[#e8a317]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Input 2: UPLOAD (Luminance Threshold Cutout) */}
+                    <div
+                      className={`rounded-lg border p-3 space-y-2 ${
+                        plasmaInputSource === 'upload'
+                          ? 'border-[#38bdf8] bg-[#0f1724]'
+                          : 'border-[#2a2a2e] bg-[#101012]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#7dd3fc]">
+                          2. UPLOAD (Image Outline Luminance Cut)
+                        </span>
+                        {plasmaUploadUrl && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlasmaInputSource('upload');
+                              setPlasmaCutEnabled(true);
+                            }}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
+                              plasmaInputSource === 'upload'
+                                ? 'bg-[#38bdf8] text-[#091526]'
+                                : 'bg-[#18181b] text-[#cfc9bf] border border-[#2a2a2e]'
+                            }`}
+                          >
+                            {plasmaInputSource === 'upload' ? 'Active Input' : 'Use UPLOAD'}
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => plasmaUploadInputRef.current?.click()}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#091526] font-bold text-xs cursor-pointer"
+                        >
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          {plasmaUploadUrl ? 'Replace File' : 'Upload Cutout / SVG / TXT'}
+                        </button>
+                        {plasmaUploadLabel && (
+                          <span className="text-[11px] text-[#e2ded5] truncate max-w-[160px]">
+                            {plasmaUploadLabel}
+                          </span>
+                        )}
+                      </div>
+                      {plasmaUploadNotice && (
+                        <p className="m-0 rounded border border-[#f59e0b]/60 bg-[#2a1808] px-2 py-1.5 text-[11px] text-[#fde68a]">
+                          {plasmaUploadNotice}
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px] text-[#cfc9bf]">
+                        <label className="flex flex-col gap-0.5">
+                          <span>Brightness Threshold ({plasmaThresh})</span>
+                          <input
+                            type="range"
+                            min={40}
+                            max={220}
+                            step={2}
+                            value={plasmaThresh}
+                            onChange={(e) => {
+                              setPlasmaThresh(+e.target.value);
+                              if (plasmaUploadUrl) setPlasmaInputSource('upload');
+                            }}
+                            className="accent-[#38bdf8]"
+                          />
+                        </label>
+                        <div className="flex flex-col justify-end gap-1">
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={plasmaInvert}
+                              onChange={(e) => {
+                                setPlasmaInvert(e.target.checked);
+                                if (plasmaUploadUrl) setPlasmaInputSource('upload');
+                              }}
+                              className="w-3.5 h-3.5 accent-[#38bdf8]"
+                            />
+                            <span>Invert light/dark</span>
+                          </label>
+                          <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={plasmaBridgeIslands}
+                              onChange={(e) => {
+                                setPlasmaBridgeIslands(e.target.checked);
+                                if (plasmaUploadUrl) setPlasmaInputSource('upload');
+                              }}
+                              className="w-3.5 h-3.5 accent-[#e8a317]"
+                            />
+                            <span>Stencil-bridge islands</span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Plate Geometry + Readiness Check */}
+                  <div className="grid grid-cols-1 lg:grid-cols-[1fr_240px] gap-3 items-start">
+                    <div className="space-y-2.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[#cfc9bf]">
+                        <label className="flex flex-col gap-0.5">
+                          <span>
+                            Plate W: {plasmaPlateWIn}&quot; ({(plasmaPlateWIn * 25.4).toFixed(0)} mm)
+                          </span>
+                          <input
+                            type="range"
+                            min={8}
+                            max={60}
+                            step={1}
+                            value={plasmaPlateWIn}
+                            onChange={(e) => setPlasmaPlateWIn(+e.target.value)}
+                            className="accent-[#e8a317]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span>
+                            Plate H: {plasmaPlateHIn}&quot; ({(plasmaPlateHIn * 25.4).toFixed(0)} mm)
+                          </span>
+                          <input
+                            type="range"
+                            min={6}
+                            max={36}
+                            step={1}
+                            value={plasmaPlateHIn}
+                            onChange={(e) => setPlasmaPlateHIn(+e.target.value)}
+                            className="accent-[#e8a317]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span>Plate Thickness</span>
+                          <select
+                            value={plasmaPlateThicknessIn}
+                            onChange={(e) => setPlasmaPlateThicknessIn(+e.target.value)}
+                            className="px-2 py-1 rounded bg-[#101012] border border-[#2a2a2e] text-white"
+                          >
+                            <option value={0.125}>1/8&quot; (3.18 mm)</option>
+                            <option value={0.1875}>3/16&quot; (4.76 mm)</option>
+                            <option value={0.25}>1/4&quot; (6.35 mm)</option>
+                            <option value={0.375}>3/8&quot; (9.53 mm)</option>
+                          </select>
+                        </label>
+                        <label className="flex flex-col gap-0.5">
+                          <span>3D Placement</span>
+                          <select
+                            value={plasmaPlacement}
+                            onChange={(e) =>
+                              setPlasmaPlacement(e.target.value as 'front' | 'standalone')
+                            }
+                            className="px-2 py-1 rounded bg-[#101012] border border-[#2a2a2e] text-white"
+                          >
+                            <option value="front">Mount Ahead of Piece</option>
+                            <option value="standalone">Center Floor Stage</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      {/* Plasma-Readiness Check Warnings & Open Shop Measurements */}
+                      <div className="rounded-lg border border-[#2a2a2e] bg-[#0e0e12] p-2.5 space-y-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold uppercase tracking-[0.06em] text-[#e2ded5]">
+                            Plasma-Readiness Check:
+                          </span>
+                          {plasmaAnalysis && plasmaAnalysis.islandCount > 0 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950/90 border border-rose-700 text-rose-200 font-semibold">
+                              <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                              {plasmaAnalysis.islandCount} floating island(s) — counters will drop out unless stencil-bridged
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-700 text-emerald-200 font-semibold">
+                              0 floating islands detected
+                            </span>
+                          )}
+                          {plasmaAnalysis && plasmaAnalysis.thinWebCount > 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-950/90 border border-amber-700 text-amber-200 font-semibold">
+                              Thin web check: {plasmaAnalysis.thinWebCount} span(s) &lt; {PLASMA_PLACEHOLDER_MIN_WEB_IN}&quot; placeholder limit
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-200">
+                              Webs ≥ {PLASMA_PLACEHOLDER_MIN_WEB_IN}&quot; placeholder ref
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px] text-[#fca5a5]">
+                          <div>Plasma Kerf Width: NEEDING RAY&apos;S MEASUREMENT</div>
+                          <div>Min Bridge / Web Width: NEEDING RAY&apos;S MEASUREMENT</div>
+                          <div>Nozzle Amps / IPM: NEEDING RAY&apos;S MEASUREMENT</div>
+                        </div>
+                      </div>
+
+                      {/* Quick Direct Actions (Flows cleanly to DXF / Still PNG / Cut List) */}
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={handleDownloadDxf}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#c9883d] hover:bg-[#e8a317] text-[#141210] font-bold text-xs cursor-pointer"
+                        >
+                          <FileCode2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Export DXF (CUT layer)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCaptureStill}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#2a2a2e] bg-[#18181b] text-[#f2efe8] hover:border-[#e8a317] text-xs font-semibold cursor-pointer"
+                        >
+                          <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                          Still PNG
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudioTab('cutlist')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#38bdf8]/40 bg-[#0d1829] text-[#7dd3fc] text-xs font-semibold cursor-pointer"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
+                          View in Cut List
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Diagnostic Preview Canvas */}
+                    <div className="rounded-lg border border-[#2a2a2e] bg-[#0a0b0e] p-2 space-y-1.5 text-center">
+                      {plasmaAnalysis?.previewDataUrl ? (
+                        <img
+                          src={plasmaAnalysis.previewDataUrl}
+                          alt={`Plasma cutout readiness preview for ${plasmaAnalysis.label}`}
+                          className="w-full h-28 object-contain rounded border border-[#2a2a2e] bg-[#0e131c]"
+                        />
+                      ) : (
+                        <div className="h-28 flex items-center justify-center text-[11px] text-[#a8a29a]">
+                          Upload an image or type letters to preview cutout loops
+                        </div>
+                      )}
+                      <div className="text-[10px] text-[#a8a29a] tabular-nums">
+                        {plasmaAnalysis
+                          ? `${plasmaAnalysis.loopsNorm.length} closed cutout loop(s) · ${plasmaAnalysis.openVoidPercent}% open`
+                          : 'Waiting for cutout input'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {activeFabricateTool === 'weld' && (
+                <div className="space-y-2 text-xs text-[#e2ded5]">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['MIG', 'TIG-Alum', 'TIG-Steel', 'Stick'] as const).map((proc) => (
+                      <button
+                        key={proc}
+                        type="button"
+                        onClick={() => setWeldProcess(proc)}
+                        className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                          weldProcess === proc
+                            ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                            : 'bg-[#18181b] text-[#cfc9bf] border-[#2a2a2e]'
+                        }`}
+                      >
+                        {proc}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="m-0">
+                    {weldProcess === 'MIG'
+                      ? 'MIG reference: ER70S-6 wire + 75/25 Ar/CO2. Weld first, machine/drill last.'
+                      : weldProcess === 'TIG-Alum'
+                        ? 'TIG Aluminum reference: ER4043/5356 filler, AC balance to break the oxide crust (~3,700°F).'
+                        : weldProcess === 'TIG-Steel'
+                          ? 'TIG Steel reference: DCEN polarity, tight arc length, tack & back-step to limit distortion.'
+                          : 'Stick reference: outdoor wind tolerance & heavy plate; Ni99/Ni55 with preheat for cast iron.'}
+                  </p>
+                  <p className="m-0 text-[11px] text-[#fca5a5]">
+                    Shop welder amperage, gas CFH, and governing AWS code: NEEDING RAY&apos;S MEASUREMENT.
+                  </p>
+                </div>
+              )}
+
+              {activeFabricateTool === 'grind' && (
+                <div className="space-y-2 text-xs text-[#e2ded5]">
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { id: '40-flap', label: '40 Grit Flap (Heavy Bead)' },
+                        { id: '60-flap', label: '60 Grit Flap (Blend)' },
+                        { id: '80-flap', label: '80 Grit (Pre-Powder)' },
+                        { id: '120-finish', label: '120 Grit (Brushed Look)' },
+                      ] as const
+                    ).map((g) => (
+                      <button
+                        key={g.id}
+                        type="button"
+                        onClick={() => setGrindGrit(g.id)}
+                        className={`px-2.5 py-1 rounded border font-semibold cursor-pointer ${
+                          grindGrit === g.id
+                            ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                            : 'bg-[#18181b] text-[#cfc9bf] border-[#2a2a2e]'
+                        }`}
+                      >
+                        {g.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="m-0 text-[11px] text-[#fca5a5]">
+                    Exposed weld blend class &amp; mill-scale prep target before finish: NEEDING RAY&apos;S MEASUREMENT.
+                  </p>
+                </div>
+              )}
+
+              {activeFabricateTool === 'drill' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-[#e2ded5]">
+                  <label className="flex flex-col gap-1">
+                    <span>
+                      Hole Diameter: <strong>{drillDiaIn.toFixed(3)}&quot;</strong> ({(drillDiaIn * 25.4).toFixed(2)} mm)
+                    </span>
+                    <input
+                      type="range"
+                      min={0.125}
+                      max={1.0}
+                      step={0.0625}
+                      value={drillDiaIn}
+                      onChange={(e) => setDrillDiaIn(+e.target.value)}
+                      className="accent-[#e8a317]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1">
+                    <span>
+                      Concept SFM ({drillSfm}) → Calc RPM:{' '}
+                      <strong>{Math.round((drillSfm * 3.82) / Math.max(0.0625, drillDiaIn))} RPM</strong>
+                    </span>
+                    <input
+                      type="range"
+                      min={40}
+                      max={250}
+                      step={5}
+                      value={drillSfm}
+                      onChange={(e) => setDrillSfm(+e.target.value)}
+                      className="accent-[#e8a317]"
+                    />
+                  </label>
+                  <p className="m-0 sm:col-span-2 text-[11px] text-[#fca5a5]">
+                    Actual drill press pulley speeds, cutter rack &amp; alloy on hand: NEEDING RAY&apos;S MEASUREMENT.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Main Viewport Canvas Container */}
           <div
             onDragOver={handleViewportDragOver}
@@ -5590,7 +6969,6 @@ export function DesignStudio3D({
                   </div>
                   <input
                     type="file"
-                    accept=".stl,.dxf,.obj,.step,.stp,.iges,.igs,.svg,.png,.jpg,.jpeg,.pdf,.glb,.gltf,.3mf,.ply,.fbx"
                     onChange={handleStudioFileUpload}
                     className="block w-full text-xs text-[#cfc9bf] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[#c9883d]/70 file:bg-[#1c1a16] file:text-[#e8a317] file:text-xs file:font-semibold file:cursor-pointer cursor-pointer"
                     aria-label="Upload a 3D printing or fabrication file"
@@ -5751,7 +7129,7 @@ export function DesignStudio3D({
             )}
 
             {/* Slim Floating "Show menus" pill at top-left edge above the 3D viewport when menus are retracted */}
-            {menusHidden && !(isDeskewView || isSubmittalView) && (
+            {menusHidden && !(isDeskewView || isSubmittalView || isToolingView) && (
               <button
                 type="button"
                 onClick={() => setMenusHidden(false)}
@@ -5958,7 +7336,6 @@ export function DesignStudio3D({
                 <input
                   ref={stagePhotoInputRef}
                   type="file"
-                  accept="image/*"
                   onChange={handleStagePhotoUpload}
                   aria-label="Insert image into portal background slot"
                   className="hidden"
@@ -6362,7 +7739,6 @@ export function DesignStudio3D({
                 <input
                   ref={artPortalInputRef}
                   type="file"
-                  accept="image/*,.svg"
                   onChange={handleArtPortalUpload}
                   className="hidden"
                 />
@@ -7861,7 +9237,6 @@ export function DesignStudio3D({
                 ref={section3UploadRef}
                 id="sec3-photo-drawing-upload"
                 type="file"
-                accept="*/*"
                 onChange={handleStudioFileUpload}
                 className="block w-full text-xs text-[#cfc9bf] file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-[#c9883d]/70 file:bg-[#1c1a16] file:text-[#e8a317] file:text-xs file:font-semibold file:cursor-pointer cursor-pointer"
               />

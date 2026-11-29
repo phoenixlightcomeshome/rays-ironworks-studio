@@ -5,13 +5,25 @@ import {
   getEffectivePicketInches,
 } from '../types/configurator';
 
+export interface PlasmaPlateDxfSpec {
+  enabled: boolean;
+  widthIn: number;
+  heightIn: number;
+  loopsNorm: Array<Array<[number, number]>>;
+  label?: string;
+}
+
 /**
  * Generates an AutoCAD R12 (AC1009) ASCII DXF in real inches on a `CUT` layer
  * representing the front elevation / flat cut profile of the configured piece,
  * including infill patterns, scrollwork variants, picket styles/sizes, King caps,
- * King/IMS leaf selections, distributor stock sizes, and Sign Frame details.
+ * King/IMS leaf selections, distributor stock sizes, Sign Frame details, and
+ * extruded Plasma Cutout Steel Plate contours.
  */
-export function generateCutDxf(state: ConfiguratorState): {
+export function generateCutDxf(
+  state: ConfiguratorState,
+  plasmaPlate?: PlasmaPlateDxfSpec | null,
+): {
   content: string;
   entityCount: number;
   widthIn: number;
@@ -447,6 +459,17 @@ export function generateCutDxf(state: ConfiguratorState): {
   const postW = 3.0;
   const railH = 2.0;
 
+  const hasPlasma = Boolean(plasmaPlate && plasmaPlate.enabled && plasmaPlate.widthIn > 0 && plasmaPlate.heightIn > 0);
+  const plasmaWIn = hasPlasma ? +plasmaPlate!.widthIn.toFixed(3) : 0;
+  const plasmaHIn = hasPlasma ? +plasmaPlate!.heightIn.toFixed(3) : 0;
+  const plasmaOffX = state.hasPiece && hasPlasma ? wIn + 14 : 0;
+  const totalExtW = hasPlasma
+    ? state.hasPiece
+      ? plasmaOffX + plasmaWIn + 12
+      : plasmaWIn + 12
+    : wIn + 12;
+  const totalExtH = Math.max(state.hasPiece ? hIn + 16 : 0, plasmaHIn + 16);
+
   pushPair(0, 'SECTION');
   pushPair(2, 'HEADER');
   pushPair(9, '$ACADVER');
@@ -458,8 +481,8 @@ export function generateCutDxf(state: ConfiguratorState): {
   pushPair(20, -2);
   pushPair(30, 0);
   pushPair(9, '$EXTMAX');
-  pushPair(10, +(wIn + 12).toFixed(2));
-  pushPair(20, +(hIn + 16).toFixed(2));
+  pushPair(10, +totalExtW.toFixed(2));
+  pushPair(20, +totalExtH.toFixed(2));
   pushPair(30, 0);
   pushPair(0, 'ENDSEC');
 
@@ -479,7 +502,9 @@ export function generateCutDxf(state: ConfiguratorState): {
   pushPair(0, 'SECTION');
   pushPair(2, 'ENTITIES');
 
-  if (state.piece === 'railing') {
+  if (!state.hasPiece) {
+    // Skip architectural piece geometry when only exporting standalone Plasma Cutout Plate
+  } else if (state.piece === 'railing') {
     const segs = Math.max(1, Math.round(state.width / state.postSpacing));
     const segW = wIn / segs;
     const botRailY = 3.5;
@@ -605,13 +630,41 @@ export function generateCutDxf(state: ConfiguratorState): {
     addDecor(postW + wIn / 2, hIn * 0.52, wIn, hIn);
   }
 
+  // Emit Plasma Cut Steel Plate perimeter + extracted closed cutout loops
+  if (hasPlasma && plasmaPlate) {
+    addRect(plasmaOffX, 0, plasmaWIn, plasmaHIn, 'CUT');
+    if (plasmaPlate.label) {
+      addText(
+        plasmaOffX + plasmaWIn / 2,
+        plasmaHIn + 2.5,
+        1.5,
+        `PLASMA PLATE: ${plasmaPlate.label} (KERF NEEDING RAY MEASUREMENT)`,
+        'CUT',
+      );
+    }
+    plasmaPlate.loopsNorm.forEach((loop) => {
+      if (loop.length < 3) return;
+      for (let i = 0; i < loop.length; i++) {
+        const [ax, ay] = loop[i];
+        const [bx, by] = loop[(i + 1) % loop.length];
+        addLine(
+          plasmaOffX + ax * plasmaWIn,
+          (1 - ay) * plasmaHIn,
+          plasmaOffX + bx * plasmaWIn,
+          (1 - by) * plasmaHIn,
+          'CUT',
+        );
+      }
+    });
+  }
+
   pushPair(0, 'ENDSEC');
   pushPair(0, 'EOF');
 
   return {
     content: `${lines.join('\n')}\n`,
     entityCount,
-    widthIn: wIn,
-    heightIn: hIn,
+    widthIn: state.hasPiece ? wIn : plasmaWIn,
+    heightIn: state.hasPiece ? hIn : plasmaHIn,
   };
 }

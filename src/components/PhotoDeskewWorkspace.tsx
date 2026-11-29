@@ -236,8 +236,16 @@ export function PhotoDeskewWorkspace({
     e.target.value = '';
     if (!file) return;
     if (isHeicFile(file)) {
-      const msg =
-        'HEIC / HEIF photos cannot be decoded directly by standard browsers. Please export as JPG or PNG first.';
+      const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
+      setDeskewError(msg);
+      onStatusMessage?.(msg, 'warn');
+      return;
+    }
+    const isImageLike =
+      file.type.startsWith('image/') ||
+      /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
+    if (!isImageLike) {
+      const msg = `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`;
       setDeskewError(msg);
       onStatusMessage?.(msg, 'warn');
       return;
@@ -575,7 +583,6 @@ export function PhotoDeskewWorkspace({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
         onChange={handleFileChange}
         className="hidden"
       />
@@ -609,6 +616,16 @@ export function PhotoDeskewWorkspace({
           </button>
         </div>
       </div>
+
+      {deskewError && !uploadedPhoto && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#f59e0b]/60 bg-[#2a1808] px-3 py-2 text-xs text-[#fde68a] flex items-center gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 text-[#f59e0b]" aria-hidden="true" />
+          <span>{deskewError}</span>
+        </div>
+      )}
 
       {!uploadedPhoto ? (
         <div className="border-2 border-dashed border-[#2a2a2e] rounded-xl p-8 text-center space-y-2.5 bg-[#101012]">

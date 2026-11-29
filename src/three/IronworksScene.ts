@@ -52,6 +52,15 @@ export interface PortalArtOverlay {
   scale: number;
 }
 
+export interface PlasmaCutout3DSpec {
+  enabled: boolean;
+  widthIn: number;
+  heightIn: number;
+  thicknessIn: number;
+  loopsNorm: Array<Array<[number, number]>>;
+  placement: 'front' | 'standalone';
+}
+
 function detectSoftwareGl(): boolean {
   try {
     const gl = document.createElement('canvas').getContext('webgl2');
@@ -529,6 +538,7 @@ export class IronworksScene {
   private gateLeafPivots: Array<{ group: THREE.Group; side: 'left' | 'right' }> = [];
   private measureGroup: THREE.Group;
   private measurePendingPoint: THREE.Vector3 | null = null;
+  private plasmaCutGroup: THREE.Group;
   private portalOptions: PortalSceneOptions = {
     backdropMode: 'courtyard',
     shadowOpacity: 0.4,
@@ -705,6 +715,9 @@ export class IronworksScene {
     this.modelGroup = new THREE.Group();
     this.scene.add(this.modelGroup);
 
+    this.plasmaCutGroup = new THREE.Group();
+    this.scene.add(this.plasmaCutGroup);
+
     this.measureGroup = new THREE.Group();
     this.scene.add(this.measureGroup);
 
@@ -815,7 +828,10 @@ export class IronworksScene {
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(ndc, this.camera);
-    const hits = this.raycaster.intersectObjects(this.modelGroup.children, true);
+    const hits = this.raycaster.intersectObjects(
+      [...this.modelGroup.children, ...this.plasmaCutGroup.children],
+      true,
+    );
     if (!hits.length) return;
 
     if (this.interactionMode === 'measure') {
@@ -3348,9 +3364,107 @@ export class IronworksScene {
     });
   }
 
+  public setPlasmaCutoutPlate(spec: PlasmaCutout3DSpec | null) {
+    if (this.disposed) return;
+    this.disposeGroup(this.plasmaCutGroup);
+    if (!spec || !spec.enabled) {
+      this.requestRender();
+      return;
+    }
+
+    const wFt = Math.max(0.4, spec.widthIn / 12);
+    const hFt = Math.max(0.3, spec.heightIn / 12);
+    const tFt = Math.max(0.008, spec.thicknessIn / 12);
+
+    // Outer steel plate shape (CCW)
+    const shape = new THREE.Shape();
+    shape.moveTo(-wFt / 2, -hFt / 2);
+    shape.lineTo(wFt / 2, -hFt / 2);
+    shape.lineTo(wFt / 2, hFt / 2);
+    shape.lineTo(-wFt / 2, hFt / 2);
+    shape.closePath();
+
+    // Closed cutout loops as genuine see-through Shape holes (wound CW)
+    for (const loop of spec.loopsNorm) {
+      if (loop.length < 3) continue;
+      const pts: THREE.Vector2[] = loop.map(
+        ([nx, ny]) => new THREE.Vector2((nx - 0.5) * wFt, (0.5 - ny) * hFt),
+      );
+      let area = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        area += a.x * b.y - b.x * a.y;
+      }
+      if (Math.abs(area) < 1e-5) continue;
+      // Ensure opposite winding (CW) for holes inside CCW outer plate
+      const ordered = area > 0 ? pts.slice().reverse() : pts;
+      const hole = new THREE.Path();
+      hole.moveTo(ordered[0].x, ordered[0].y);
+      for (let i = 1; i < ordered.length; i++) {
+        hole.lineTo(ordered[i].x, ordered[i].y);
+      }
+      hole.closePath();
+      shape.holes.push(hole);
+    }
+
+    const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
+      depth: tFt,
+      bevelEnabled: true,
+      bevelThickness: Math.min(0.003, tFt * 0.14),
+      bevelSize: 0.0018,
+      bevelSegments: 1,
+      curveSegments: 6,
+    });
+    extrudeGeo.translate(0, 0, -tFt / 2);
+
+    // Material [0] = front & back brushed dark steel faces
+    const brushedDarkSteel = new THREE.MeshStandardMaterial({
+      color: 0x3b3f45,
+      metalness: 0.86,
+      roughness: 0.36,
+      map: this.texBrushed,
+      bumpMap: this.texBrushed,
+      bumpScale: 0.006,
+      envMap: this.envTexture,
+      envMapIntensity: 1.15,
+    });
+
+    // Material [1] = extruded plasma-cut side walls with slight amber/bronze heat tint
+    const heatTintCutEdge = new THREE.MeshStandardMaterial({
+      color: 0x7c5338,
+      emissive: 0x1c0b04,
+      emissiveIntensity: 0.22,
+      metalness: 0.72,
+      roughness: 0.48,
+      envMap: this.envTexture,
+      envMapIntensity: 0.9,
+    });
+
+    const plateMesh = new THREE.Mesh(extrudeGeo, [brushedDarkSteel, heatTintCutEdge]);
+    plateMesh.castShadow = !this.isSoftwareGl && !this.currentState.simple;
+    plateMesh.receiveShadow = true;
+
+    const showStandalone = !this.currentState.hasPiece || spec.placement === 'standalone';
+    if (showStandalone) {
+      this.plasmaCutGroup.position.set(0, hFt / 2 + 0.12, 0);
+    } else {
+      const pieceCenterY = Math.max(hFt / 2 + 0.2, this.currentState.height * 0.52);
+      const zFront = Math.max(0.28, (this.currentState.depth || 0.25) * 0.5 + 0.18);
+      this.plasmaCutGroup.position.set(0, pieceCenterY, zFront);
+    }
+
+    this.plasmaCutGroup.add(plateMesh);
+    this.requestRender();
+  }
+
   public exportStl(): Blob | null {
     try {
-      const exportGroup = this.modelGroup.clone(true);
+      const exportGroup = new THREE.Group();
+      exportGroup.add(this.modelGroup.clone(true));
+      if (this.plasmaCutGroup.children.length > 0) {
+        exportGroup.add(this.plasmaCutGroup.clone(true));
+      }
       exportGroup.scale.setScalar(12);
       exportGroup.rotation.set(0, 0, 0);
       exportGroup.updateMatrixWorld(true);
@@ -3520,6 +3634,7 @@ export class IronworksScene {
       this.handleContextRestored,
     );
     this.disposeGroup(this.modelGroup);
+    this.disposeGroup(this.plasmaCutGroup);
     this.scene.traverse((o) => {
       if ((o as THREE.Mesh).geometry) {
         (o as THREE.Mesh).geometry.dispose();

@@ -8,6 +8,8 @@ import {
 } from '../types/configurator';
 import { buildDetailedCutList } from '../utils/blueprintRenderer';
 
+export type DrawToolType = 'dimension' | 'section' | 'detail' | 'titleblock';
+
 export interface SheetExtraModel {
   id: string;
   balloonTag: string;
@@ -36,6 +38,16 @@ interface SubmittalDrawingSheetProps {
   extraModels: SheetExtraModel[];
   onAddExtraModel: (model: SheetExtraModel) => void;
   onRemoveExtraModel: (id: string) => void;
+  activeDrawTool?: DrawToolType | null;
+  onSelectDrawTool?: (tool: DrawToolType | null) => void;
+  plasmaPlateSummary?: {
+    enabled: boolean;
+    widthIn: number;
+    heightIn: number;
+    thicknessIn: number;
+    label: string;
+    islandCount: number;
+  } | null;
 }
 
 const PIECE_OPTIONS: PieceType[] = [
@@ -264,6 +276,9 @@ export function SubmittalDrawingSheet({
   extraModels,
   onAddExtraModel,
   onRemoveExtraModel,
+  activeDrawTool = null,
+  onSelectDrawTool,
+  plasmaPlateSummary = null,
 }: SubmittalDrawingSheetProps) {
   const m = useMemo(() => computeEngineeringMetrics(config), [config]);
   const [addFormOpen, setAddFormOpen] = useState(false);
@@ -273,6 +288,7 @@ export function SubmittalDrawingSheet({
   const [addHeightIn, setAddHeightIn] = useState(42);
   const [addDepthIn, setAddDepthIn] = useState(12);
   const [specOverride, setSpecOverride] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState('');
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const autoDescription = useMemo(() => {
@@ -333,40 +349,62 @@ export function SubmittalDrawingSheet({
     const tag = `Model ${String.fromCharCode(65 + idx)}`;
 
     if (ext === 'stl') {
-      const buf = await file.arrayBuffer();
-      const bbox = parseStlBoundingBoxIn(buf);
-      onAddExtraModel({
-        id: `sheet-stl-${Date.now()}`,
-        balloonTag: tag,
-        kind: 'stl',
-        piece: 'sculpture-base',
-        label: file.name,
-        fileName: file.name,
-        widthIn: bbox ? bbox.w : 36,
-        heightIn: bbox ? bbox.h : 36,
-        depthIn: bbox ? bbox.d : 12,
-        notes: bbox
-          ? `STL bounding box (${bbox.w} × ${bbox.h} × ${bbox.d} units)`
-          : 'Imported STL reference',
-      });
-    } else {
-      const txt = await file.text();
-      const ext2d = parseDxfExtentsIn(txt);
-      onAddExtraModel({
-        id: `sheet-dxf-${Date.now()}`,
-        balloonTag: tag,
-        kind: 'dxf',
-        piece: 'sign-frame',
-        label: file.name,
-        fileName: file.name,
-        widthIn: ext2d ? ext2d.w : 48,
-        heightIn: ext2d ? ext2d.h : 24,
-        depthIn: 2,
-        notes: ext2d
-          ? `DXF 2D extents (${ext2d.w}" × ${ext2d.h}")`
-          : 'Imported DXF cut file',
-      });
+      try {
+        const buf = await file.arrayBuffer();
+        const bbox = parseStlBoundingBoxIn(buf);
+        setImportNotice('');
+        onAddExtraModel({
+          id: `sheet-stl-${Date.now()}`,
+          balloonTag: tag,
+          kind: 'stl',
+          piece: 'sculpture-base',
+          label: file.name,
+          fileName: file.name,
+          widthIn: bbox ? bbox.w : 36,
+          heightIn: bbox ? bbox.h : 36,
+          depthIn: bbox ? bbox.d : 12,
+          notes: bbox
+            ? `STL bounding box (${bbox.w} × ${bbox.h} × ${bbox.d} units)`
+            : 'Imported STL reference',
+        });
+      } catch {
+        setImportNotice(
+          `"${file.name}" — Could not read STL geometry cleanly; the rest of the sheet stays intact.`,
+        );
+      }
+      return;
     }
+
+    if (ext === 'dxf') {
+      try {
+        const txt = await file.text();
+        const ext2d = parseDxfExtentsIn(txt);
+        setImportNotice('');
+        onAddExtraModel({
+          id: `sheet-dxf-${Date.now()}`,
+          balloonTag: tag,
+          kind: 'dxf',
+          piece: 'sign-frame',
+          label: file.name,
+          fileName: file.name,
+          widthIn: ext2d ? ext2d.w : 48,
+          heightIn: ext2d ? ext2d.h : 24,
+          depthIn: 2,
+          notes: ext2d
+            ? `DXF 2D extents (${ext2d.w}" × ${ext2d.h}")`
+            : 'Imported DXF cut file',
+        });
+      } catch {
+        setImportNotice(
+          `"${file.name}" — Could not parse DXF entities cleanly; the rest of the sheet stays intact.`,
+        );
+      }
+      return;
+    }
+
+    setImportNotice(
+      `"${file.name}" — This file type can't be shown or cut here — the app uses images for photos, STL/DXF for models, and exports DXF for the table.`,
+    );
   };
 
   // Multi-model SVG layout computation
@@ -406,7 +444,6 @@ export function SubmittalDrawingSheet({
           <input
             ref={importInputRef}
             type="file"
-            accept=".stl,.dxf"
             onChange={handleImportModelFile}
             className="hidden"
           />
@@ -424,7 +461,7 @@ export function SubmittalDrawingSheet({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#334155] bg-white text-[#0f172a] hover:bg-[#e2e8f0] text-xs font-semibold cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            Import STL / DXF
+            Import Model (All types)
           </button>
           <button
             type="button"
@@ -453,8 +490,125 @@ export function SubmittalDrawingSheet({
         </div>
       </div>
 
+      {importNotice && (
+        <div
+          role="alert"
+          className="rounded-lg border border-[#d97706] bg-[#fef3c7] px-3 py-2 text-xs text-[#92400e] font-semibold no-print"
+        >
+          {importNotice}
+        </div>
+      )}
+
+      {/* Draw Tool Focus Strip (when opened via Tools -> Draw -> Dimension / Section View / Detail View / Title Block) */}
+      <div className="rounded-lg border border-[#334155] bg-[#0f172a] text-[#e2e8f0] p-3 space-y-2.5 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-display uppercase tracking-[0.08em] text-xs text-[#e8a317]">
+            Draw Tools — Technical Sheet Inspector
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {(
+              [
+                { id: 'dimension', label: 'Dimension' },
+                { id: 'section', label: 'Section View' },
+                { id: 'detail', label: 'Detail View' },
+                { id: 'titleblock', label: 'Title Block' },
+              ] as const
+            ).map((tool) => {
+              const active = activeDrawTool === tool.id;
+              return (
+                <button
+                  key={tool.id}
+                  type="button"
+                  onClick={() => onSelectDrawTool?.(active ? null : tool.id)}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold border cursor-pointer ${
+                    active
+                      ? 'bg-[#c9883d] text-[#141210] border-[#e8a317]'
+                      : 'bg-[#1e293b] text-[#cbd5e1] border-[#475569] hover:border-[#e8a317]'
+                  }`}
+                >
+                  {tool.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {activeDrawTool === 'dimension' && (
+          <div className="rounded border border-[#38bdf8]/50 bg-[#082f49]/40 p-2.5 text-xs space-y-1">
+            <p className="m-0 font-semibold text-[#7dd3fc]">
+              Active Tool: Dimension (Inches first, Millimeters alongside)
+            </p>
+            <p className="m-0 text-[#e2e8f0] tabular-nums">
+              Opening Width: <strong>{m.widthIn.toFixed(2)}&quot;</strong> ({(m.widthIn * 25.4).toFixed(1)} mm) ·{' '}
+              Height: <strong>{m.heightIn.toFixed(2)}&quot;</strong> ({(m.heightIn * 25.4).toFixed(1)} mm) ·{' '}
+              Leaf Width: <strong>{m.leafWIn.toFixed(2)}&quot;</strong> ({(m.leafWIn * 25.4).toFixed(1)} mm) ·{' '}
+              Diagonal Check: <strong>{m.diagIn.toFixed(2)}&quot;</strong> ({(m.diagIn * 25.4).toFixed(1)} mm)
+            </p>
+            <p className="m-0 text-[11px] text-[#fca5a5]">
+              Field site opening &amp; masonry plumb tolerances: NEEDING RAY&apos;S MEASUREMENT before cutting steel.
+            </p>
+          </div>
+        )}
+
+        {activeDrawTool === 'section' && (
+          <div className="rounded border border-[#e8a317]/50 bg-[#1c1917] p-2.5 text-xs space-y-1">
+            <p className="m-0 font-semibold text-[#e8a317]">
+              Active Tool: Section View A-A (Post, Grade Clearance &amp; Rib/Web Hatch Rules)
+            </p>
+            <p className="m-0 text-[#e2e8f0]">
+              Ground clearance: <strong>{m.groundGapIn.toFixed(2)}&quot;</strong> ({(m.groundGapIn * 25.4).toFixed(1)} mm) ·{' '}
+              Concept post footing embedment: <strong>24.00&quot;</strong> ({(24 * 25.4).toFixed(0)} mm est.) ·{' '}
+              Hatching convention: ribs &amp; webs are not hatched lengthwise.
+            </p>
+            <p className="m-0 text-[11px] text-[#fca5a5]">
+              Anchor bolt pattern &amp; frost-depth local code requirement: NEEDING RAY&apos;S MEASUREMENT.
+            </p>
+          </div>
+        )}
+
+        {activeDrawTool === 'detail' && (
+          <div className="rounded border border-[#e8a317]/50 bg-[#1c1917] p-2.5 text-xs grid grid-cols-1 sm:grid-cols-[170px_1fr] gap-3 items-center">
+            <svg viewBox="0 0 180 110" className="w-full h-24 rounded border border-[#475569] bg-[#0b1220]">
+              <line x1="25" y1="20" x2="145" y2="20" stroke="#93c5fd" strokeWidth="1.5" />
+              <line x1="25" y1="90" x2="25" y2="20" stroke="#93c5fd" strokeWidth="1.5" />
+              <line x1="25" y1="20" x2="65" y2="60" stroke="#e8a317" strokeWidth="2" strokeDasharray="3,2" />
+              <rect x="65" y="45" width="75" height="42" fill="none" stroke="#64748b" strokeWidth="1" />
+              <circle cx="44" cy="39" r="6" fill="none" stroke="#f87171" strokeWidth="1.5" />
+              <text x="58" y="95" fontSize="9" fill="#e2e8f0">45° MITER + WELD</text>
+              <text x="12" y="14" fontSize="8" fill="#fbbf24">DETAIL B (NTS)</text>
+            </svg>
+            <div className="space-y-1">
+              <p className="m-0 font-semibold text-[#e8a317]">
+                Active Tool: Detail View B — Corner Miter Joint &amp; Weld Symbol
+              </p>
+              <p className="m-0 text-[#e2e8f0]">
+                2&quot;×2&quot; frame rail-to-stile 45° miter, continuous perimeter weld, ground flush on exposed faces.
+                Law #1: weld first, drill/machine after cooling.
+              </p>
+              <p className="m-0 text-[11px] text-[#fca5a5]">
+                Shop AWS weld spec / fillet leg size for this build: NEEDING RAY&apos;S MEASUREMENT.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {activeDrawTool === 'titleblock' && (
+          <div className="rounded border border-[#38bdf8]/50 bg-[#082f49]/40 p-2.5 text-xs">
+            <p className="m-0 font-semibold text-[#7dd3fc]">
+              Active Tool: ASME Title Block Editor (highlights editable metadata fields below — Author: Raymond Mroczkowski · Concept Stamp)
+            </p>
+          </div>
+        )}
+      </div>
+
       {/* Sheet Job / Dwg Metadata Strip (no-print quick editors) */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-[#f1f5f9] border border-[#cbd5e1] rounded-lg p-3 text-xs no-print">
+      <div
+        className={`grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-lg p-3 text-xs no-print border ${
+          activeDrawTool === 'titleblock'
+            ? 'bg-[#eff6ff] border-[#2563eb] ring-2 ring-[#3b82f6]/40'
+            : 'bg-[#f1f5f9] border-[#cbd5e1]'
+        }`}
+      >
         <label className="flex flex-col gap-1 text-[#334155] font-semibold">
           Job / Project Name
           <input
@@ -781,6 +935,26 @@ export function SubmittalDrawingSheet({
                   <td className="p-2 tabular-nums">{row.wt.toFixed(1)}</td>
                 </tr>
               ))}
+              {plasmaPlateSummary?.enabled && (
+                <tr className="bg-[#fff7ed]">
+                  <td className="p-2 font-bold">(P1)</td>
+                  <td className="p-2 font-semibold">
+                    Plasma Cut Steel Plate — {plasmaPlateSummary.label || 'Custom Cutout'}
+                  </td>
+                  <td className="p-2">{plasmaPlateSummary.thicknessIn}&quot; Steel Plate</td>
+                  <td className="p-2 tabular-nums">1 plate</td>
+                  <td className="p-2 tabular-nums">
+                    {plasmaPlateSummary.widthIn.toFixed(2)}&quot; × {plasmaPlateSummary.heightIn.toFixed(2)}&quot;
+                  </td>
+                  <td className="p-2 text-[#9a3412]">
+                    Kerf &amp; min bridge NEEDING RAY&apos;S MEASUREMENT
+                    {plasmaPlateSummary.islandCount > 0
+                      ? ` · ${plasmaPlateSummary.islandCount} floating island(s)`
+                      : ''}
+                  </td>
+                  <td className="p-2 tabular-nums">—</td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>

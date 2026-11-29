@@ -481,7 +481,6 @@ export function QuoteForm({
           >
             <input
               type="file"
-              accept="*/*"
               multiple
               onChange={handleFileInput}
               className="hidden"
