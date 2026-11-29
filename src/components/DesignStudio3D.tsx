@@ -62,6 +62,15 @@ import {
   getCachedPhotoRelief,
   getCalibrationSummaryText,
 } from '../utils/photoRelief';
+import {
+  SCALE_PRESETS,
+  isConvexQuad,
+  isHeicFile,
+  photoWidthInches,
+  pixelsPerInchFromScale,
+  rectifyImage,
+  type Point2D,
+} from '../utils/photoDeskew';
 
 export type { UploadedPhoto3D };
 import {
@@ -320,6 +329,35 @@ export function DesignStudio3D({
   const [selectedPhotoDimId, setSelectedPhotoDimId] = useState<string | null>(null);
   const [photoReliefLoadVer, setPhotoReliefLoadVer] = useState(0);
 
+  // Photo deskew (Priority 1): four corner pins on the ORIGINAL photo, in
+  // normalized 0..1 coords, order [TL, TR, BR, BL]. Straighten swaps the
+  // working photo to the rectified image; the existing two-point calibration
+  // then runs on the rectified image. A new photo starts unstraightened and
+  // uncalibrated; changing the photo clears pins, rectification and scale.
+  const CORNER_PINS: [Point2D, Point2D, Point2D, Point2D] = [
+    { x: 0, y: 0 },
+    { x: 1, y: 0 },
+    { x: 1, y: 1 },
+    { x: 0, y: 1 },
+  ];
+  const [deskewPins, setDeskewPins] = useState<
+    [Point2D, Point2D, Point2D, Point2D] | null
+  >(null);
+  const [deskewBusy, setDeskewBusy] = useState(false);
+  const [deskewError, setDeskewError] = useState<string | null>(null);
+  const deskewImgRef = useRef<HTMLImageElement | null>(null);
+  const deskewDragRef = useRef<number | null>(null);
+  const deskewPhotoRef = useRef<string | null>(null);
+  // Reset pins to the corners whenever a different photo is loaded.
+  useEffect(() => {
+    const key = uploadedPhoto?.originalDataUrl ?? null;
+    if (key !== deskewPhotoRef.current) {
+      deskewPhotoRef.current = key;
+      setDeskewPins(key ? CORNER_PINS : null);
+      setDeskewError(null);
+    }
+  }, [uploadedPhoto?.originalDataUrl]);
+
   const [selectedColorTarget, setSelectedColorTarget] =
     useState<ColorTarget>('whole');
   const [gradientHue, setGradientHue] = useState(28);
@@ -536,6 +574,26 @@ export function DesignStudio3D({
       setPhotoReliefLoadVer((v) => v + 1),
     );
   }, [uploadedPhoto?.dataUrl, photoReliefLoadVer]);
+
+  // px/in + photo width in inches once the (rectified) photo is calibrated.
+  // Taps are normalized coords of the working photo; the relief entry carries
+  // the working photo's pixel size.
+  const deskewScaleReadout = useMemo(() => {
+    const cal = uploadedPhoto?.calibration;
+    const entry = photoReliefEntry;
+    if (!cal || !entry) return null;
+    const knownIn =
+      cal.unit === 'ft' ? cal.knownLength * 12 : cal.knownLength;
+    const ppi = pixelsPerInchFromScale(
+      { x: cal.x1 * entry.naturalWidth, y: cal.y1 * entry.naturalHeight },
+      { x: cal.x2 * entry.naturalWidth, y: cal.y2 * entry.naturalHeight },
+      knownIn,
+    );
+    if (ppi === null) return null;
+    const wIn = photoWidthInches(entry.naturalWidth, ppi);
+    if (wIn === null) return null;
+    return { ppi, widthIn: wIn, heightIn: entry.naturalHeight / ppi };
+  }, [uploadedPhoto?.calibration, photoReliefEntry]);
 
   // Redraw 2D blueprint whenever config, view mode, uploadedPhoto, or active 2D freehand stroke changes
   useEffect(() => {
@@ -901,6 +959,15 @@ export function DesignStudio3D({
 
   const handlePhotoFileSelected = (file: File | null | undefined) => {
     if (!file) return;
+    // iPhone HEIC/HEIF photos cannot be decoded by browsers — say so plainly
+    // instead of failing later at decode.
+    if (isHeicFile(file)) {
+      setStatus({
+        text: `Cannot open "${file.name}": this browser cannot decode iPhone HEIC/HEIF photos. Export or share it as JPEG or PNG first (or set iPhone Camera > Formats to "Most Compatible").`,
+        kind: 'warn',
+      });
+      return;
+    }
     const isImageMime =
       file.type.startsWith('image/') ||
       /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i.test(file.name);
@@ -940,12 +1007,16 @@ export function DesignStudio3D({
         setUploadedPhoto((prev) => ({
           fileName: file.name,
           dataUrl: result,
+          // The as-uploaded photo: corner pins live in this photo's space.
+          // Straighten swaps dataUrl to the rectified image; this stays.
+          originalDataUrl: result,
+          deskew: null,
           reliefDepth: prev?.reliefDepth ?? 0.65,
           dimensions: [],
           calibration: null,
         }));
         setStatus({
-          text: `Loaded "${file.name}" across 3D View, 2D Blueprint, and Isometric View.`,
+          text: `Loaded "${file.name}" across 3D View, 2D Blueprint, and Isometric View. Open the 2D Blueprint tab to straighten it before measuring.`,
           kind: 'ok',
         });
       };
@@ -972,6 +1043,8 @@ export function DesignStudio3D({
     setPendingCalStart(null);
     setDraftCalSpan(null);
     setSelectedPhotoDimId(null);
+    setDeskewPins(null);
+    setDeskewError(null);
     setStatus({
       text: config.hasPiece
         ? 'Removed uploaded photo and restored your configured piece in 3D, 2D Blueprint, and Isometric View.'
@@ -1364,6 +1437,152 @@ export function DesignStudio3D({
       text: 'Scale calibration cleared — dimensions reverted to % of photo width.',
       kind: 'ok',
     });
+  };
+
+  // Photo deskew (Priority 1): true 4-point homography on the ORIGINAL
+  // photo. The rectified image becomes the working photo, so the 3D relief,
+  // the 2D Blueprint and the existing two-point calibration all run on the
+  // straightened image. Dimensions and scale measured on the distorted photo
+  // are cleared — they belong to the old geometry.
+  const handleStraightenPhoto = () => {
+    const original = uploadedPhoto?.originalDataUrl;
+    if (!uploadedPhoto || !original || !deskewPins) return;
+    if (!isConvexQuad(deskewPins)) {
+      setDeskewError(
+        'The 4 corner pins are crossed or lined up. Place pins 1–4 in order around a rectangle (top-left, top-right, bottom-right, bottom-left).',
+      );
+      return;
+    }
+    setDeskewBusy(true);
+    setDeskewError(null);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const quad = deskewPins.map((p) => ({
+          x: p.x * img.naturalWidth,
+          y: p.y * img.naturalHeight,
+        })) as [Point2D, Point2D, Point2D, Point2D];
+        const result = rectifyImage(img, quad, {
+          maxOutputDimension: 1600,
+          preserveFullScene: true,
+        });
+        const out = document.createElement('canvas');
+        out.width = result.width;
+        out.height = result.height;
+        const ctx = out.getContext('2d');
+        if (!ctx) throw new Error('Browser could not create a 2D canvas context.');
+        ctx.putImageData(result.imageData, 0, 0);
+        const rectifiedDataUrl = out.toDataURL('image/png');
+        setUploadedPhoto((prev) =>
+          prev
+            ? {
+                ...prev,
+                dataUrl: rectifiedDataUrl,
+                dimensions: [],
+                calibration: null,
+                deskew: {
+                  pins: deskewPins,
+                  rectifiedWidthPx: result.width,
+                  rectifiedHeightPx: result.height,
+                },
+              }
+            : prev,
+        );
+        setPendingDimStart(null);
+        setPendingCalStart(null);
+        setDraftCalSpan(null);
+        setSelectedPhotoDimId(null);
+        setStatus({
+          text: `Photo straightened (${result.width} × ${result.height} px). Tap two points on the straightened photo to set the scale.`,
+          kind: 'ok',
+        });
+      } catch (err) {
+        setDeskewError(
+          err instanceof Error
+            ? err.message
+            : 'Perspective straightening failed — check the corner pins form a rectangle.',
+        );
+      } finally {
+        setDeskewBusy(false);
+      }
+    };
+    img.onerror = () => {
+      setDeskewBusy(false);
+      setDeskewError('Could not re-open the original photo to straighten it.');
+    };
+    img.src = original;
+  };
+
+  // Back to the as-uploaded photo: pins return to the corners, dimensions
+  // and scale are cleared (they belonged to the straightened geometry).
+  const handleUndoStraighten = () => {
+    setUploadedPhoto((prev) =>
+      prev && prev.originalDataUrl
+        ? {
+            ...prev,
+            dataUrl: prev.originalDataUrl,
+            dimensions: [],
+            calibration: null,
+            deskew: null,
+          }
+        : prev,
+    );
+    setDeskewPins(CORNER_PINS);
+    setPendingDimStart(null);
+    setPendingCalStart(null);
+    setDraftCalSpan(null);
+    setSelectedPhotoDimId(null);
+    setDeskewError(null);
+    setStatus({
+      text: 'Back to the original photo — straightening cleared. Place the pins and straighten again when ready.',
+      kind: 'ok',
+    });
+  };
+
+  const getDeskewPinCoords = (
+    clientX: number,
+    clientY: number,
+  ): Point2D | null => {
+    const img = deskewImgRef.current;
+    if (!img) return null;
+    const rect = img.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return {
+      x: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const startDeskewPinDrag = (
+    idx: number,
+    e: ReactPointerEvent<HTMLButtonElement>,
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    deskewDragRef.current = idx;
+  };
+
+  const moveDeskewPinDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const idx = deskewDragRef.current;
+    if (idx === null || !deskewPins) return;
+    const pt = getDeskewPinCoords(e.clientX, e.clientY);
+    if (!pt) return;
+    setDeskewPins((prev) => {
+      if (!prev) return prev;
+      const next: [Point2D, Point2D, Point2D, Point2D] = [...prev] as [
+        Point2D,
+        Point2D,
+        Point2D,
+        Point2D,
+      ];
+      next[idx] = pt;
+      return next;
+    });
+  };
+
+  const endDeskewPinDrag = () => {
+    deskewDragRef.current = null;
   };
 
   const startPhotoHandleDrag = (
@@ -3784,6 +4003,122 @@ export function DesignStudio3D({
           {/* Dedicated 2D Photo Dimensioning & Scale Calibration Toolbar (2D Blueprint tab when photo is active) */}
           {is2DView && uploadedPhoto && (
             <div className="bg-[#141416] border border-[#c9883d]/50 rounded-lg p-3 space-y-2.5">
+              {/* Straighten photo (Priority 1): 4-point perspective fix BEFORE measuring */}
+              <div className="bg-[#101012] border border-[#c9883d]/40 rounded-lg p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#e8a317]">
+                    Straighten photo — fix perspective before measuring
+                  </span>
+                  <span className="text-[11px] font-medium text-[#7dd3fc]">
+                    {uploadedPhoto.deskew
+                      ? `Straightened: ${uploadedPhoto.deskew.rectifiedWidthPx} × ${uploadedPhoto.deskew.rectifiedHeightPx} px`
+                      : 'Not straightened — original photo'}
+                    {deskewScaleReadout
+                      ? ` · ${deskewScaleReadout.ppi.toFixed(2)} px/in · photo ${deskewScaleReadout.widthIn.toFixed(2)} in wide (${Math.round(deskewScaleReadout.widthIn * 25.4)} mm)`
+                      : ''}
+                  </span>
+                </div>
+
+                <div
+                  className="relative w-full max-w-[520px] touch-none select-none"
+                  onPointerMove={moveDeskewPinDrag}
+                  onPointerUp={endDeskewPinDrag}
+                  onPointerLeave={endDeskewPinDrag}
+                >
+                  <img
+                    ref={deskewImgRef}
+                    src={uploadedPhoto.originalDataUrl ?? uploadedPhoto.dataUrl}
+                    alt="Original photo — drag the 4 corner pins onto a rectangle"
+                    className="block w-full h-auto"
+                    draggable={false}
+                  />
+                  {deskewPins && (
+                    <svg
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      aria-hidden="true"
+                    >
+                      <polygon
+                        points={deskewPins
+                          .map((p) => `${p.x * 100},${p.y * 100}`)
+                          .join(' ')}
+                        fill="rgba(232, 163, 23, 0.08)"
+                        stroke="#e8a317"
+                        strokeWidth="0.6"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                  )}
+                  {deskewPins?.map((p, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      aria-label={`Corner pin ${idx + 1} (${['top-left', 'top-right', 'bottom-right', 'bottom-left'][idx]}) — drag onto a rectangle corner`}
+                      onPointerDown={(e) => startDeskewPinDrag(idx, e)}
+                      className="absolute w-6 h-6 -ml-0 -mt-0 rounded-sm bg-[#e8a317] text-[#141210] text-[11px] font-bold border border-[#fef3c7] cursor-grab active:cursor-grabbing flex items-center justify-center p-0"
+                      style={{
+                        left: `${p.x * 100}%`,
+                        top: `${p.y * 100}%`,
+                        transform: 'translate(-50%, -50%)',
+                      }}
+                    >
+                      {idx + 1}
+                    </button>
+                  ))}
+                </div>
+
+                <p className="text-[11px] text-[#a8a29a] m-0">
+                  Drag pins 1–4 onto the corners of something rectangular in
+                  the photo (a gate frame, a door, brick columns, a sheet of
+                  paper). Straighten first — then tap two points on the
+                  straightened photo to set the scale.
+                </p>
+
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleStraightenPhoto}
+                    disabled={deskewBusy || !deskewPins}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold border border-[#c9883d] bg-[#c9883d] text-[#141210] hover:bg-[#e8a317] disabled:opacity-50 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+                    {deskewBusy
+                      ? 'Straightening…'
+                      : uploadedPhoto.deskew
+                        ? 'Straighten again'
+                        : 'Straighten photo'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeskewPins(CORNER_PINS)}
+                    className="px-2.5 py-1.5 rounded text-xs border border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:border-[#c9883d]/60 cursor-pointer"
+                  >
+                    Reset pins to corners
+                  </button>
+                  {uploadedPhoto.deskew && (
+                    <button
+                      type="button"
+                      onClick={handleUndoStraighten}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs border border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:text-[#f87171] cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                      Back to original photo
+                    </button>
+                  )}
+                </div>
+
+                {deskewError && (
+                  <p className="text-[11px] text-[#fca5a5] m-0" role="alert">
+                    {deskewError}
+                  </p>
+                )}
+                <p className="text-[11px] text-[#a8a29a] m-0">
+                  A straightened photo is a corrected photo, not a measured
+                  drawing. Nothing here is labeled shop-ready.
+                </p>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
                   className="inline-flex flex-wrap gap-1.5"
@@ -3935,6 +4270,34 @@ export function DesignStudio3D({
                   >
                     Cancel
                   </button>
+                  <div className="w-full flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#38bdf8]/30">
+                    <span className="text-[11px] text-[#bae6fd]">
+                      One-tap known length:
+                    </span>
+                    {SCALE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          const formatted = Number.isInteger(preset.lengthIn)
+                            ? String(preset.lengthIn)
+                            : preset.lengthIn.toFixed(3);
+                          setCalLengthInput(formatted);
+                          setCalUnitInput('in');
+                          setCalFeatureInput(preset.label);
+                        }}
+                        title={`${preset.label} — ${preset.note}`}
+                        className="px-2 py-1 rounded text-[11px] border border-[#38bdf8]/45 bg-[#0a1426] text-[#bae6fd] hover:border-[#38bdf8] cursor-pointer"
+                      >
+                        {preset.shortLabel}
+                        <span className="text-[#7dd3fc]">
+                          {preset.category === 'ray-default'
+                            ? " · Ray's"
+                            : ' · Standard size'}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
