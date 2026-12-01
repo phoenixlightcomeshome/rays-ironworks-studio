@@ -21,6 +21,11 @@ import {
   getEffectivePicketInches,
   getPicketLayoutStats,
 } from '../types/configurator';
+import {
+  PlasmaPlateShape,
+  PlasmaPlateShapeParams,
+  buildThreePlateShape,
+} from '../cad/plateShapes';
 
 import {
   RELIEF_GRID,
@@ -57,6 +62,8 @@ export interface PlasmaCutout3DSpec {
   widthIn: number;
   heightIn: number;
   thicknessIn: number;
+  shape?: PlasmaPlateShape;
+  shapeParams?: PlasmaPlateShapeParams;
   loopsNorm: Array<Array<[number, number]>>;
   placement: 'front' | 'standalone';
 }
@@ -3376,13 +3383,21 @@ export class IronworksScene {
     const hFt = Math.max(0.3, spec.heightIn / 12);
     const tFt = Math.max(0.008, spec.thicknessIn / 12);
 
-    // Outer steel plate shape (CCW)
-    const shape = new THREE.Shape();
-    shape.moveTo(-wFt / 2, -hFt / 2);
-    shape.lineTo(wFt / 2, -hFt / 2);
-    shape.lineTo(wFt / 2, hFt / 2);
-    shape.lineTo(-wFt / 2, hFt / 2);
-    shape.closePath();
+    const archHFt = spec.shapeParams?.archHeightIn
+      ? spec.shapeParams.archHeightIn / 12
+      : 0;
+    const cornerRadiusFt = spec.shapeParams?.cornerRadiusIn
+      ? spec.shapeParams.cornerRadiusIn / 12
+      : 0;
+
+    // Outer steel plate shape (CCW) matching chosen shape
+    const shape = buildThreePlateShape(
+      spec.shape || 'rectangle',
+      wFt,
+      hFt,
+      archHFt,
+      cornerRadiusFt,
+    );
 
     // Closed cutout loops as genuine see-through Shape holes (wound CW)
     for (const loop of spec.loopsNorm) {
@@ -3420,7 +3435,7 @@ export class IronworksScene {
 
     // Material [0] = front & back brushed dark steel faces
     const brushedDarkSteel = new THREE.MeshStandardMaterial({
-      color: 0x3b3f45,
+      color: 0x474b53,
       metalness: 0.86,
       roughness: 0.36,
       map: this.texBrushed,
@@ -3428,17 +3443,19 @@ export class IronworksScene {
       bumpScale: 0.006,
       envMap: this.envTexture,
       envMapIntensity: 1.15,
+      side: THREE.DoubleSide,
     });
 
-    // Material [1] = extruded plasma-cut side walls with slight amber/bronze heat tint
+    // Material [1] = extruded plasma-cut side walls with prominent amber/bronze heat tint from torch
     const heatTintCutEdge = new THREE.MeshStandardMaterial({
-      color: 0x7c5338,
-      emissive: 0x1c0b04,
-      emissiveIntensity: 0.22,
+      color: 0xd97706,
+      emissive: 0x92400e,
+      emissiveIntensity: 0.55,
       metalness: 0.72,
-      roughness: 0.48,
+      roughness: 0.42,
       envMap: this.envTexture,
-      envMapIntensity: 0.9,
+      envMapIntensity: 1.0,
+      side: THREE.DoubleSide,
     });
 
     const plateMesh = new THREE.Mesh(extrudeGeo, [brushedDarkSteel, heatTintCutEdge]);
@@ -3447,7 +3464,10 @@ export class IronworksScene {
 
     const showStandalone = !this.currentState.hasPiece || spec.placement === 'standalone';
     if (showStandalone) {
-      this.plasmaCutGroup.position.set(0, hFt / 2 + 0.12, 0);
+      const zFloor = this.currentState.hasPiece
+        ? Math.max(1.2, (this.currentState.depth || 0.5) * 0.5 + 0.85)
+        : 0;
+      this.plasmaCutGroup.position.set(0, hFt / 2 + 0.12, zFloor);
     } else {
       const pieceCenterY = Math.max(hFt / 2 + 0.2, this.currentState.height * 0.52);
       const zFront = Math.max(0.28, (this.currentState.depth || 0.25) * 0.5 + 0.18);

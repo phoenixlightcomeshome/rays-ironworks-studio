@@ -1,13 +1,28 @@
 import { ChangeEvent, useRef, useState } from 'react';
-import { Plus, Trash2, Upload } from 'lucide-react';
+import { Plus, Trash2, Upload, Box } from 'lucide-react';
 import { DRAWING_SPECS, DrawingTabSpec } from '../data/ironworksData';
-import { INITIAL_CONFIG, PIECES, PieceType } from '../types/configurator';
+import { INITIAL_CONFIG, PIECES, PieceType, ConfiguratorState } from '../types/configurator';
 import { buildDetailedCutList } from '../utils/blueprintRenderer';
+import { PlasmaCutAnalysis } from '../utils/plasmaCutGeometry';
+import { PlasmaPlateShape, PlasmaPlateShapeParams } from '../cad/plateShapes';
+import { PlasmaTechnicalDrawingSheet } from './PlasmaTechnicalDrawingSheet';
+import { IsometricDrawingModal } from './IsometricDrawingModal';
+import { ShopMeasurementTools } from './ShopMeasurementTools';
 
 interface TechnicalDrawingsProps {
   activeTab: DrawingTabSpec['id'];
   onChangeTab: (id: DrawingTabSpec['id']) => void;
   onStartQuote: (quoteType: string) => void;
+  plasmaPlateProps?: {
+    plateWidthIn: number;
+    plateHeightIn: number;
+    plateThicknessIn: number;
+    plateShape?: PlasmaPlateShape;
+    plateShapeParams?: PlasmaPlateShapeParams;
+    plasmaAnalysis?: PlasmaCutAnalysis | null;
+    onDownloadDxf?: () => void;
+  };
+  config?: ConfiguratorState;
 }
 
 interface SheetDraftModel {
@@ -28,6 +43,7 @@ const DRAWING_TAB_TO_PIECE: Record<DrawingTabSpec['id'], PieceType> = {
   sculpture: 'sculpture-base',
   sign: 'sign-frame',
   patio: 'patio-cover',
+  'plasma-plate': 'sign-frame',
 };
 
 function ElevationSvg({ id }: { id: DrawingTabSpec['id'] }) {
@@ -584,6 +600,8 @@ export function TechnicalDrawings({
   activeTab,
   onChangeTab,
   onStartQuote,
+  plasmaPlateProps,
+  config,
 }: TechnicalDrawingsProps) {
   const activeSpec =
     DRAWING_SPECS.find((s) => s.id === activeTab) || DRAWING_SPECS[0];
@@ -594,6 +612,7 @@ export function TechnicalDrawings({
   const [newWidthFt, setNewWidthFt] = useState(8);
   const [newHeightFt, setNewHeightFt] = useState(3.5);
   const [importNotice, setImportNotice] = useState('');
+  const [showIsoModal, setShowIsoModal] = useState(false);
   const importRef = useRef<HTMLInputElement | null>(null);
 
   const handleAddPieceToSheet = () => {
@@ -655,37 +674,68 @@ export function TechnicalDrawings({
             How Each Project Type Is Drawn &amp; Measured
           </h3>
         </div>
-        <div
-          className="flex flex-wrap gap-2"
-          role="tablist"
-          aria-label="Project types"
-        >
-          {DRAWING_SPECS.map((spec) => {
-            const active = spec.id === activeTab;
-            return (
-              <button
-                key={spec.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => onChangeTab(spec.id)}
-                className={`font-display uppercase tracking-[0.06em] text-sm px-4 py-2 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
-                    : 'bg-[#1c1c1f] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60'
-                }`}
-              >
-                {spec.tabLabel}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="flex flex-wrap gap-1.5"
+            role="tablist"
+            aria-label="Project types"
+          >
+            {DRAWING_SPECS.map((spec) => {
+              const active = spec.id === activeTab;
+              return (
+                <button
+                  key={spec.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => onChangeTab(spec.id)}
+                  className={`font-display uppercase tracking-[0.06em] text-xs sm:text-sm px-3.5 py-1.5 rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#c9883d] text-[#141210] border-[#c9883d] font-semibold'
+                      : 'bg-[#1c1c1f] text-[#cfc9bf] border-[#2a2a2e] hover:border-[#c9883d]/60'
+                  }`}
+                >
+                  {spec.tabLabel}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowIsoModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold cursor-pointer shadow transition-colors"
+          >
+            <Box className="w-3.5 h-3.5" aria-hidden="true" />
+            Isometric View / Print
+          </button>
         </div>
       </div>
 
-      <div
-        role="tabpanel"
-        className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-6 items-start"
-      >
+      {/* Measurement Suite for Technical Drawings */}
+      <ShopMeasurementTools
+        sectionTitle="Technical Drawings Precision Measuring Suite"
+        currentWidthIn={activeSpec.id === 'plasma-plate' ? (plasmaPlateProps?.plateWidthIn ?? 24) : 96}
+        currentHeightIn={activeSpec.id === 'plasma-plate' ? (plasmaPlateProps?.plateHeightIn ?? 12) : 42}
+        currentThicknessIn={activeSpec.id === 'plasma-plate' ? (plasmaPlateProps?.plateThicknessIn ?? 0.1875) : 0.25}
+      />
+
+      {activeTab === 'plasma-plate' ? (
+        <PlasmaTechnicalDrawingSheet
+          plateWidthIn={plasmaPlateProps?.plateWidthIn ?? 24}
+          plateHeightIn={plasmaPlateProps?.plateHeightIn ?? 12}
+          plateThicknessIn={plasmaPlateProps?.plateThicknessIn ?? 0.1875}
+          plateShape={plasmaPlateProps?.plateShape}
+          plateShapeParams={plasmaPlateProps?.plateShapeParams}
+          plasmaAnalysis={plasmaPlateProps?.plasmaAnalysis}
+          onOpenIsometric={() => setShowIsoModal(true)}
+          onDownloadDxf={plasmaPlateProps?.onDownloadDxf}
+        />
+      ) : (
+        <div
+          role="tabpanel"
+          className="bg-[#1c1c1f] border border-[#2a2a2e] rounded-xl p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-[1.05fr_0.95fr] gap-6 items-start"
+        >
         <div className="space-y-3">
           <ElevationSvg id={activeSpec.id} />
 
@@ -843,6 +893,27 @@ export function TechnicalDrawings({
           </button>
         </div>
       </div>
+      )}
+
+      {/* Isometric View / Print Modal */}
+      <IsometricDrawingModal
+        isOpen={showIsoModal}
+        onClose={() => setShowIsoModal(false)}
+        config={config}
+        plasmaProps={
+          activeTab === 'plasma-plate'
+            ? {
+                plateWidthIn: plasmaPlateProps?.plateWidthIn ?? 24,
+                plateHeightIn: plasmaPlateProps?.plateHeightIn ?? 12,
+                plateThicknessIn: plasmaPlateProps?.plateThicknessIn ?? 0.1875,
+                plateShape: plasmaPlateProps?.plateShape,
+                plateShapeParams: plasmaPlateProps?.plateShapeParams,
+                plasmaAnalysis: plasmaPlateProps?.plasmaAnalysis,
+              }
+            : null
+        }
+        title={`Technical Drawing — ${activeSpec.title}`}
+      />
     </div>
   );
 }

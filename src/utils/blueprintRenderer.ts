@@ -30,6 +30,11 @@ import {
   getPhotoDistInPhotoWidths,
   getShadedPhoto2DCanvas,
 } from './photoRelief';
+import {
+  PlasmaPlateShape,
+  PlasmaPlateShapeParams,
+  tracePlateCanvasPath,
+} from '../cad/plateShapes';
 
 const W = 1100;
 const H = 740;
@@ -1224,11 +1229,341 @@ function drawEmptyBlueprint2D(ctx: CanvasRenderingContext2D): void {
   ctx.fillText("Ray's Ironworks · 2D Blueprint Workspace · Ready for Input", 30, H - 22);
 }
 
+export interface PlasmaPlateBlueprintInput {
+  enabled: boolean;
+  widthIn: number;
+  heightIn: number;
+  thicknessIn?: number;
+  shape?: PlasmaPlateShape;
+  shapeParams?: PlasmaPlateShapeParams;
+  loopsNorm?: Array<Array<[number, number]>>;
+  label?: string;
+  islandCount?: number;
+  thinWebCount?: number;
+}
+
+function drawPlasmaPlateBlueprint2D(
+  ctx: CanvasRenderingContext2D,
+  plasma: PlasmaPlateBlueprintInput,
+): void {
+  ctx.fillStyle = '#1b3a6b';
+  ctx.fillRect(0, 0, W, H);
+
+  // Cyan Grid
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1;
+  const grid = 28;
+  for (let x = grid; x < W; x += grid) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, H);
+    ctx.stroke();
+  }
+  for (let y = grid; y < H; y += grid) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+
+  // Border & Header
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(20, 20, W - 40, H - 40);
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = "700 24px Oswald, 'Arial Narrow', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.fillText("RAY'S IRONWORKS · 2D TECHNICAL ELEVATION BLUEPRINT", 36, 52);
+
+  const shapeName = (plasma.shape || 'rectangle').toUpperCase();
+  ctx.font = "13px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#e8a317';
+  ctx.fillText(
+    `CNC PLASMA CUT STEEL PLATE (${shapeName}) · SOURCED STOCK A36 MILD STEEL · REAL INCHES & MM`,
+    36,
+    74,
+  );
+
+  // Drawing Viewport
+  const drawAreaW = 600;
+  const drawAreaH = 460;
+  const drawAreaX = 50;
+  const drawAreaY = 130;
+
+  const scale = Math.min(
+    (drawAreaW - 60) / Math.max(6, plasma.widthIn),
+    (drawAreaH - 60) / Math.max(4, plasma.heightIn),
+  );
+  const pw = plasma.widthIn * scale;
+  const ph = plasma.heightIn * scale;
+  const px = drawAreaX + (drawAreaW - pw) / 2;
+  const py = drawAreaY + (drawAreaH - ph) / 2;
+
+  // Background plate silhouette
+  const shape = plasma.shape || 'rectangle';
+  const archHeightPx =
+    ((plasma.shapeParams?.archHeightIn ?? plasma.heightIn * 0.28) /
+      Math.max(1, plasma.heightIn)) *
+    ph;
+
+  // Steel plate body fill
+  ctx.fillStyle = '#10223d';
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 2.5;
+  tracePlateCanvasPath(ctx, shape, px, py, pw, ph, archHeightPx);
+  ctx.fill();
+  ctx.stroke();
+
+  // Subtle crosshatch
+  ctx.save();
+  ctx.clip();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.12)';
+  ctx.lineWidth = 1;
+  for (let d = -ph; d < pw + ph; d += 16) {
+    ctx.beginPath();
+    ctx.moveTo(px + d, py);
+    ctx.lineTo(px + d + ph, py + ph);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Cutout loops (holes and slots)
+  const loops = plasma.loopsNorm || [];
+  if (loops.length > 0) {
+    loops.forEach((loop) => {
+      if (loop.length < 3) return;
+      ctx.beginPath();
+      loop.forEach(([nx, ny], idx) => {
+        const lx = px + nx * pw;
+        const ly = py + ny * ph;
+        if (idx === 0) ctx.moveTo(lx, ly);
+        else ctx.lineTo(lx, ly);
+      });
+      ctx.closePath();
+      // Cutout hole reveals background blueprint
+      ctx.fillStyle = '#1b3a6b';
+      ctx.fill();
+      // Torch amber cut boundary line
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+    });
+  }
+
+  // Dimension helpers
+  const arrow = (x1: number, y1: number, x2: number, y2: number) => {
+    const ang = Math.atan2(y2 - y1, x2 - x1);
+    const s = 6;
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - s * Math.cos(ang - 0.42), y2 - s * Math.sin(ang - 0.42));
+    ctx.lineTo(x2 - s * Math.cos(ang + 0.42), y2 - s * Math.sin(ang + 0.42));
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  const dimH = (x1: number, x2: number, y: number, text: string) => {
+    ctx.strokeStyle = '#e8a317';
+    ctx.fillStyle = '#e8a317';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x1, y);
+    ctx.lineTo(x2, y);
+    ctx.stroke();
+    arrow(x1 + 10, y, x1, y);
+    arrow(x2 - 10, y, x2, y);
+    ctx.beginPath();
+    ctx.moveTo(x1, y - 4);
+    ctx.lineTo(x1, y + 4);
+    ctx.moveTo(x2, y - 4);
+    ctx.lineTo(x2, y + 4);
+    ctx.stroke();
+    ctx.font = "600 12px 'Source Sans 3', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(text, (x1 + x2) / 2, y - 4);
+  };
+
+  const dimV = (x: number, y1: number, y2: number, text: string) => {
+    ctx.strokeStyle = '#e8a317';
+    ctx.fillStyle = '#e8a317';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x, y1);
+    ctx.lineTo(x, y2);
+    ctx.stroke();
+    arrow(x, y1 + 10, x, y1);
+    arrow(x, y2 - 10, x, y2);
+    ctx.beginPath();
+    ctx.moveTo(x - 4, y1);
+    ctx.lineTo(x + 4, y1);
+    ctx.moveTo(x - 4, y2);
+    ctx.lineTo(x + 4, y2);
+    ctx.stroke();
+    ctx.save();
+    ctx.translate(x - 6, (y1 + y2) / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.font = "600 12px 'Source Sans 3', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  };
+
+  const wMm = (plasma.widthIn * 25.4).toFixed(1);
+  const hMm = (plasma.heightIn * 25.4).toFixed(1);
+  const tMm = ((plasma.thicknessIn || 0.1875) * 25.4).toFixed(2);
+
+  dimH(px, px + pw, py + ph + 24, `${plasma.widthIn.toFixed(2)}" (${wMm} mm)`);
+  dimV(px - 20, py, py + ph, `${plasma.heightIn.toFixed(2)}" (${hMm} mm)`);
+
+  if (shape === 'arch-top' && plasma.shapeParams?.archHeightIn) {
+    const archH = plasma.shapeParams.archHeightIn;
+    const archHMm = (archH * 25.4).toFixed(1);
+    dimV(
+      px + pw + 20,
+      py,
+      py + archHeightPx,
+      `Rise: ${archH.toFixed(2)}" (${archHMm} mm)`,
+    );
+  }
+
+  // Thickness callout
+  const calloutX = px + pw * 0.75;
+  const calloutY = py + ph * 0.25;
+  ctx.strokeStyle = '#38bdf8';
+  ctx.fillStyle = '#38bdf8';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.arc(calloutX, calloutY, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(calloutX, calloutY);
+  ctx.lineTo(calloutX + 35, calloutY - 30);
+  ctx.lineTo(calloutX + 90, calloutY - 30);
+  ctx.stroke();
+  ctx.font = "600 11px 'Source Sans 3', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(
+    `${plasma.thicknessIn || 0.1875}" (${tMm} mm) Plate`,
+    calloutX + 95,
+    calloutY - 30,
+  );
+
+  // Right Side Specification Panel
+  const rx = 680;
+  const rw = W - 30 - rx;
+  const ry = 105;
+  const rh = H - 30 - ry;
+
+  ctx.fillStyle = '#0f274d';
+  ctx.fillRect(rx, ry, rw, rh);
+  ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(rx, ry, rw, rh);
+
+  let pyRight = ry + 26;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = "700 15px Oswald, 'Arial Narrow', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.fillText('PLASMA SPECIFICATIONS & BILL OF MATERIALS', rx + 14, pyRight);
+  pyRight += 8;
+  ctx.strokeStyle = '#c9883d';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(rx + 14, pyRight);
+  ctx.lineTo(rx + rw - 14, pyRight);
+  ctx.stroke();
+
+  pyRight += 24;
+  ctx.font = "700 12px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillText(`PLATE BLANK: ${shapeName}`, rx + 14, pyRight);
+
+  pyRight += 18;
+  ctx.font = "11.5px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(
+    `• Width: ${plasma.widthIn.toFixed(2)}" (${wMm} mm)`,
+    rx + 14,
+    pyRight,
+  );
+  pyRight += 16;
+  ctx.fillText(
+    `• Height: ${plasma.heightIn.toFixed(2)}" (${hMm} mm)`,
+    rx + 14,
+    pyRight,
+  );
+  pyRight += 16;
+  ctx.fillText(
+    `• Thickness: ${plasma.thicknessIn || 0.1875}" (${tMm} mm) A36 Plate`,
+    rx + 14,
+    pyRight,
+  );
+  pyRight += 16;
+  const sqFt = ((plasma.widthIn * plasma.heightIn) / 144).toFixed(2);
+  ctx.fillText(`• Blank Area: ${sqFt} sq ft`, rx + 14, pyRight);
+
+  pyRight += 24;
+  ctx.font = "700 12px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#f59e0b';
+  ctx.fillText('CUT GEOMETRY & QUALITY CHECK:', rx + 14, pyRight);
+
+  pyRight += 18;
+  ctx.font = "11.5px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#cbd5e1';
+  ctx.fillText(`• Closed Cutout Loops: ${loops.length} loop(s)`, rx + 14, pyRight);
+  pyRight += 16;
+  ctx.fillText(
+    `• Detached Scrap Islands: ${plasma.islandCount || 0}`,
+    rx + 14,
+    pyRight,
+  );
+  pyRight += 16;
+  ctx.fillText(
+    `• Thin Web Spans: ${plasma.thinWebCount || 0} below placeholder`,
+    rx + 14,
+    pyRight,
+  );
+
+  pyRight += 28;
+  ctx.fillStyle = '#fca5a5';
+  ctx.font = "700 11px Oswald, 'Arial Narrow', sans-serif";
+  ctx.fillText(
+    'SHOP VERIFICATION (NEEDING RAY\'S MEASUREMENT):',
+    rx + 14,
+    pyRight,
+  );
+  pyRight += 18;
+  ctx.font = "11px 'Source Sans 3', sans-serif";
+  ctx.fillStyle = '#fecaca';
+  ctx.fillText('• Plasma Kerf Width: NEEDING RAY\'S MEASUREMENT', rx + 14, pyRight);
+  pyRight += 16;
+  ctx.fillText('• Min Bridge / Web: NEEDING RAY\'S MEASUREMENT', rx + 14, pyRight);
+  pyRight += 16;
+  ctx.fillText('• Torch Amperage / IPM: NEEDING RAY\'S MEASUREMENT', rx + 14, pyRight);
+  pyRight += 16;
+  ctx.fillText('• Plate Stock Alloy/Grade: NEEDING RAY\'S MEASUREMENT', rx + 14, pyRight);
+
+  // Footer
+  ctx.fillStyle = '#a8c4e0';
+  ctx.font = "12px 'Source Sans 3', sans-serif";
+  ctx.textAlign = 'left';
+  ctx.fillText(
+    "Ray's Ironworks · 2D Plasma Cut Elevation Drawing · Real Inches & MM · Shop Ready for Input",
+    30,
+    H - 22,
+  );
+}
+
 export function drawBlueprint(
   canvas: HTMLCanvasElement,
   state: ConfiguratorState,
   uploadedPhoto?: UploadedPhoto3D | null,
   photoOverlay?: PhotoBlueprintOverlayState,
+  plasmaPlate?: PlasmaPlateBlueprintInput | null,
 ): void {
   if (canvas.width !== W || canvas.height !== H) {
     canvas.width = W;
@@ -1243,6 +1578,15 @@ export function drawBlueprint(
   }
 
   if (!state.hasPiece) {
+    if (
+      plasmaPlate &&
+      plasmaPlate.enabled &&
+      plasmaPlate.widthIn > 0 &&
+      plasmaPlate.heightIn > 0
+    ) {
+      drawPlasmaPlateBlueprint2D(ctx, plasmaPlate);
+      return;
+    }
     drawEmptyBlueprint2D(ctx);
     return;
   }
@@ -3600,6 +3944,7 @@ export interface PlasmaCutListInput {
   label: string;
   islandCount: number;
   thinWebCount: number;
+  shape?: string;
 }
 
 export function buildDetailedCutList(
@@ -3633,7 +3978,7 @@ export function buildDetailedCutList(
       {
         tag: 'A',
         category: 'Sheet & Plate Stock',
-        part: `Plasma Cut Steel Plate — ${plasmaPlate.label || 'Custom Cutout'}`,
+        part: `Plasma Cut Steel Plate${plasmaPlate.shape && plasmaPlate.shape !== 'rectangle' ? ` (${plasmaPlate.shape.toUpperCase()})` : ''} — ${plasmaPlate.label || 'Custom Cutout'}`,
         stockProfile: `${plasmaPlate.thicknessIn}" Steel Plate (grade NEEDING RAY'S MEASUREMENT)`,
         qty: '1 plate',
         cutLength: `${plasmaPlate.widthIn.toFixed(2)}" × ${plasmaPlate.heightIn.toFixed(2)}"`,
@@ -4208,7 +4553,7 @@ export function buildDetailedCutList(
     sheetSqFt += plateAreaSqFt;
     rawItems.push({
       category: 'Sheet & Plate Stock',
-      part: `Plasma Cut Steel Plate — ${plasmaPlate.label || 'Custom Cutout'}`,
+      part: `Plasma Cut Steel Plate${plasmaPlate.shape && plasmaPlate.shape !== 'rectangle' ? ` (${plasmaPlate.shape.toUpperCase()})` : ''} — ${plasmaPlate.label || 'Custom Cutout'}`,
       stockProfile: `${plasmaPlate.thicknessIn}" Steel Plate (grade NEEDING RAY'S MEASUREMENT)`,
       qty: '1 plate',
       cutLength: `${plasmaPlate.widthIn.toFixed(2)}" × ${plasmaPlate.heightIn.toFixed(2)}"`,

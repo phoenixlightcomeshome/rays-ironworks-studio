@@ -1,5 +1,5 @@
 import { ChangeEvent, useMemo, useRef, useState } from 'react';
-import { Download, Plus, Printer, Trash2, Upload } from 'lucide-react';
+import { Box, Download, Plus, Printer, Trash2, Upload } from 'lucide-react';
 import {
   ConfiguratorState,
   PIECES,
@@ -7,6 +7,8 @@ import {
   getPicketLayoutStats,
 } from '../types/configurator';
 import { buildDetailedCutList } from '../utils/blueprintRenderer';
+import { IsometricDrawingModal } from './IsometricDrawingModal';
+import { SpinbuttonInput } from './SpinbuttonInput';
 
 export type DrawToolType = 'dimension' | 'section' | 'detail' | 'titleblock';
 
@@ -289,6 +291,7 @@ export function SubmittalDrawingSheet({
   const [addDepthIn, setAddDepthIn] = useState(12);
   const [specOverride, setSpecOverride] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState('');
+  const [showIsoModal, setShowIsoModal] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const autoDescription = useMemo(() => {
@@ -462,6 +465,14 @@ export function SubmittalDrawingSheet({
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
             Import Model (All types)
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowIsoModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold cursor-pointer shadow"
+          >
+            <Box className="w-3.5 h-3.5" aria-hidden="true" />
+            Isometric View / Print
           </button>
           <button
             type="button"
@@ -680,21 +691,21 @@ export function SubmittalDrawingSheet({
             </label>
             <label className="flex flex-col gap-1 text-[#1e293b]">
               Width (in)
-              <input
-                type="number"
+              <SpinbuttonInput
                 min={12}
+                step="any"
                 value={addWidthIn}
-                onChange={(e) => setAddWidthIn(Math.max(12, Number(e.target.value) || 48))}
+                onCommit={(val) => setAddWidthIn(Math.max(12, val))}
                 className="px-2 py-1.5 rounded border border-[#94a3b8] bg-white text-[#0f172a]"
               />
             </label>
             <label className="flex flex-col gap-1 text-[#1e293b]">
               Height (in)
-              <input
-                type="number"
+              <SpinbuttonInput
                 min={12}
+                step="any"
                 value={addHeightIn}
-                onChange={(e) => setAddHeightIn(Math.max(12, Number(e.target.value) || 42))}
+                onCommit={(val) => setAddHeightIn(Math.max(12, val))}
                 className="px-2 py-1.5 rounded border border-[#94a3b8] bg-white text-[#0f172a]"
               />
             </label>
@@ -1032,6 +1043,26 @@ export function SubmittalDrawingSheet({
           <strong>{m.ircPass ? 'IRC 4" Sphere PASS (est.)' : 'EXCEEDS 4" GAP — adjust'}</strong>
         </div>
       </div>
+
+      <IsometricDrawingModal
+        isOpen={showIsoModal}
+        onClose={() => setShowIsoModal(false)}
+        config={config}
+        plasmaProps={
+          !config.hasPiece && plasmaPlateSummary?.enabled
+            ? {
+                plateWidthIn: plasmaPlateSummary.widthIn,
+                plateHeightIn: plasmaPlateSummary.heightIn,
+                plateThicknessIn: plasmaPlateSummary.thicknessIn,
+              }
+            : null
+        }
+        title={`Technical Drawings & Spec — ${
+          !config.hasPiece && plasmaPlateSummary?.enabled
+            ? 'Plasma Cut Steel Plate'
+            : PIECES[config.piece].label
+        }`}
+      />
     </div>
   );
 }

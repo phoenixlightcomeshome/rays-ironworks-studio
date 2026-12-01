@@ -39,7 +39,7 @@ export interface GalleryItem {
 }
 
 export interface DrawingTabSpec {
-  id: 'gate' | 'railing' | 'sculpture' | 'sign' | 'patio';
+  id: 'gate' | 'railing' | 'sculpture' | 'sign' | 'patio' | 'plasma-plate';
   tabLabel: string;
   title: string;
   quoteType: string;
@@ -360,6 +360,29 @@ export const DRAWING_SPECS: DrawingTabSpec[] = [
       {
         lead: 'What drives the quote:',
         text: 'span, roof type, footings, and whether it attaches to the house or stands free.',
+      },
+    ],
+  },
+  {
+    id: 'plasma-plate',
+    tabLabel: 'Plasma Cut Plate',
+    title: 'CNC Plasma Cut Steel Plate',
+    quoteType: 'Plasma Cut Plate',
+    buttonLabel: 'Start a quote for plasma cutting',
+    summary:
+      'CNC plasma cut steel plate, decorative signage, architectural screens, and custom brackets cut on the CNC table.',
+    bullets: [
+      {
+        lead: 'Plate Dimensions:',
+        text: 'width and height in inches/mm, stock plate thickness (1/8" to 1" plate).',
+      },
+      {
+        lead: 'Aperture Geometry:',
+        text: 'cutout loops, stencil lettering, or silhouette vector artwork with bridge tabs.',
+      },
+      {
+        lead: 'What drives the quote:',
+        text: 'plate thickness, total linear cut inches, pierce count, and material grade.',
       },
     ],
   },

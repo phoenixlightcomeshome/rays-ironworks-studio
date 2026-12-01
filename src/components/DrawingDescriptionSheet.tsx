@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Box,
   CheckCircle2,
   ChevronDown,
   Download,
@@ -20,6 +21,8 @@ import {
 } from '../types/configurator';
 import { computeEngineeringMetrics } from './SubmittalDrawingSheet';
 import { generateCanvasPdfBlob } from '../utils/cutShare';
+import { IsometricDrawingModal } from './IsometricDrawingModal';
+import { ShopMeasurementTools } from './ShopMeasurementTools';
 
 export type DescriptionSectionMenuId =
   | 'description'
@@ -143,6 +146,7 @@ export function DrawingDescriptionSheet({
   const [shopNotes, setShopNotes] = useState(
     'Verify all field opening, masonry plumb, and grade slope measurements on site before cutting stock. Continuous weld perimeter seams; grind smooth on exposed faces.',
   );
+  const [showIsoModal, setShowIsoModal] = useState(false);
 
   const menuBarRef = useRef<HTMLDivElement | null>(null);
 
@@ -723,6 +727,14 @@ export function DrawingDescriptionSheet({
         <div className="flex flex-wrap items-center gap-2 no-print">
           <button
             type="button"
+            onClick={() => setShowIsoModal(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold cursor-pointer shadow"
+          >
+            <Box className="w-3.5 h-3.5" aria-hidden="true" />
+            Isometric View / Print
+          </button>
+          <button
+            type="button"
             onClick={handleExportStillPng}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#0f172a] bg-white hover:bg-[#e2e8f0] text-[#0f172a] text-xs font-bold cursor-pointer"
           >
@@ -764,6 +776,15 @@ export function DrawingDescriptionSheet({
           {allMeasured ? 'MEASURED' : 'PRELIMINARY · NOT SHOP-READY'}
         </span>
       </div>
+
+      {/* Precision Shop Measurement Tools Dock */}
+      <ShopMeasurementTools
+        sectionTitle="Drawing Description Precision Measuring Tools"
+        currentWidthIn={config.width * 12}
+        currentHeightIn={config.height * 12}
+        currentDepthIn={config.depth * 12}
+        currentThicknessIn={0.25}
+      />
 
       {/* Top Section Drop-Down Menus: Description / Dimensions / Tolerances / Revisions / Notes */}
       <div
@@ -1315,6 +1336,14 @@ export function DrawingDescriptionSheet({
           </strong>
         </div>
       </div>
+
+      {/* Isometric View / Print Modal */}
+      <IsometricDrawingModal
+        isOpen={showIsoModal}
+        onClose={() => setShowIsoModal(false)}
+        config={config}
+        title={`Drawing Description — ${PIECES[config.piece].label}`}
+      />
     </div>
   );
 }

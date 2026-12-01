@@ -1,4 +1,21 @@
-export type PlasmaLetterStyle = 'block' | 'block-stencil' | 'condensed';
+export type PlasmaLetterStyle =
+  | 'stencil'
+  | 'block'
+  | 'bold'
+  | 'serif'
+  | 'narrow'
+  | 'script'
+  | 'block-stencil' // backward compatibility alias
+  | 'condensed';     // backward compatibility alias
+
+export interface PlasmaDrawStroke {
+  id: string;
+  points: Array<[number, number]>; // normalized [0..1] x, y on plate
+  isClosed?: boolean;
+  isErase?: boolean;
+  widthNorm: number;
+  fill?: boolean;
+}
 
 export interface PlasmaCutAnalysis {
   gridW: number;
@@ -15,9 +32,29 @@ export interface PlasmaCutAnalysis {
   plateWidthIn: number;
   plateHeightIn: number;
   plateThicknessIn: number;
-  mode: 'type' | 'upload';
+  mode: 'type' | 'upload' | 'draw';
   label: string;
   previewDataUrl: string;
+  enclosedLetters?: string[];
+}
+
+export const ENCLOSED_LETTERS_SET = new Set([
+  'A', 'B', 'D', 'O', 'P', 'Q', 'R', '0', '4', '6', '8', '9',
+  'a', 'b', 'd', 'e', 'g', 'o', 'p', 'q',
+]);
+
+export function detectEnclosedLetters(text: string): string[] {
+  const clean = text || '';
+  const found: string[] = [];
+  for (const ch of clean) {
+    if (ENCLOSED_LETTERS_SET.has(ch)) {
+      const upper = ch.toUpperCase();
+      if (!found.includes(upper)) {
+        found.push(upper);
+      }
+    }
+  }
+  return found;
 }
 
 /**
@@ -47,7 +84,7 @@ function bridgeFloatingIslands(
   gridW: number,
   gridH: number,
 ): void {
-  const maxPasses = 12;
+  const maxPasses = 32;
   const bridgeHalfW = Math.max(1, Math.round(gridW / 84));
 
   for (let pass = 0; pass < maxPasses; pass++) {
@@ -339,7 +376,7 @@ function finalizePlasmaGrid(
   plateWidthIn: number,
   plateHeightIn: number,
   plateThicknessIn: number,
-  mode: 'type' | 'upload',
+  mode: 'type' | 'upload' | 'draw',
   label: string,
   applyStencilBridge: boolean,
 ): PlasmaCutAnalysis {
@@ -551,6 +588,9 @@ export function analyzePlasmaTypedText(params: {
   const ctx = canvas.getContext('2d');
   const cutMask = new Uint8Array(gridW * gridH);
 
+  const isStencil =
+    params.letterStyle === 'stencil' || params.letterStyle === 'block-stencil';
+
   if (ctx) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, gridW, gridH);
@@ -560,23 +600,131 @@ export function analyzePlasmaTypedText(params: {
       Math.min(0.84, params.letterHeightIn / Math.max(4, params.plateHeightIn)),
     );
     let fontPx = Math.round(gridH * targetFracH);
-    const fontFamily =
-      params.letterStyle === 'condensed'
-        ? '900 %dpx "Arial Narrow", "Impact", "Helvetica Condensed", sans-serif'
-        : '900 %dpx "Arial Black", "Impact", "Helvetica Neue", sans-serif';
 
-    ctx.font = fontFamily.replace('%d', String(fontPx));
+    let fontFamilyPattern: string;
+    switch (params.letterStyle) {
+      case 'stencil':
+      case 'block-stencil':
+        fontFamilyPattern =
+          '900 %dpx "Impact", "Oswald", "Arial Black", sans-serif';
+        break;
+      case 'bold':
+        fontFamilyPattern =
+          '900 %dpx "Arial Black", "Montserrat", "Trebuchet MS", sans-serif';
+        break;
+      case 'serif':
+        fontFamilyPattern =
+          '700 %dpx "Playfair Display", "Cinzel", "Georgia", "Times New Roman", serif';
+        break;
+      case 'narrow':
+      case 'condensed':
+        fontFamilyPattern =
+          '700 %dpx "Bebas Neue", "Oswald", "Arial Narrow", "Helvetica Condensed", sans-serif';
+        break;
+      case 'script':
+        fontFamilyPattern =
+          '700 %dpx "Pacifico", "Lobster", "Dancing Script", "Brush Script MT", cursive';
+        break;
+      case 'block':
+      default:
+        fontFamilyPattern =
+          '900 %dpx "Impact", "Arial Black", "Helvetica Neue", sans-serif';
+        break;
+    }
+
+    ctx.font = fontFamilyPattern.replace('%d', String(fontPx));
     const measuredW = ctx.measureText(cleanText).width;
     const maxAllowedW = gridW * 0.88;
     if (measuredW > maxAllowedW && measuredW > 0) {
       fontPx = Math.max(10, Math.floor(fontPx * (maxAllowedW / measuredW)));
-      ctx.font = fontFamily.replace('%d', String(fontPx));
+      ctx.font = fontFamilyPattern.replace('%d', String(fontPx));
     }
 
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(cleanText, gridW / 2, gridH / 2 + fontPx * 0.04);
+
+    const px = ctx.getImageData(0, 0, gridW, gridH).data;
+    for (let i = 0; i < gridW * gridH; i++) {
+      const o = i * 4;
+      const lum = 0.299 * px[o] + 0.587 * px[o + 1] + 0.114 * px[o + 2];
+      cutMask[i] = lum < 140 ? 1 : 0;
+    }
+  }
+
+  const analysis = finalizePlasmaGrid(
+    cutMask,
+    gridW,
+    gridH,
+    params.plateWidthIn,
+    params.plateHeightIn,
+    params.plateThicknessIn,
+    'type',
+    cleanText,
+    isStencil,
+  );
+
+  analysis.enclosedLetters = detectEnclosedLetters(cleanText);
+  return analysis;
+}
+
+export function analyzePlasmaDrawStrokes(params: {
+  strokes: PlasmaDrawStroke[];
+  plateWidthIn: number;
+  plateHeightIn: number;
+  plateThicknessIn: number;
+  bridgeIslands?: boolean;
+}): PlasmaCutAnalysis {
+  const { gridW, gridH } = computeGridDims(params.plateWidthIn, params.plateHeightIn);
+  const canvas = document.createElement('canvas');
+  canvas.width = gridW;
+  canvas.height = gridH;
+  const ctx = canvas.getContext('2d');
+  const cutMask = new Uint8Array(gridW * gridH);
+
+  if (ctx) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, gridW, gridH);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    for (const stroke of params.strokes) {
+      if (!stroke.points || stroke.points.length === 0) continue;
+
+      const isErase = Boolean(stroke.isErase);
+      ctx.strokeStyle = isErase ? '#ffffff' : '#000000';
+      ctx.fillStyle = isErase ? '#ffffff' : '#000000';
+
+      const linePx = Math.max(
+        2,
+        Math.round((stroke.widthNorm || 0.035) * Math.min(gridW, gridH)),
+      );
+      ctx.lineWidth = linePx;
+
+      if (stroke.points.length === 1) {
+        const [nx, ny] = stroke.points[0];
+        ctx.beginPath();
+        ctx.arc(nx * gridW, ny * gridH, linePx / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        stroke.points.forEach(([nx, ny], idx) => {
+          const gx = nx * gridW;
+          const gy = ny * gridH;
+          if (idx === 0) ctx.moveTo(gx, gy);
+          else ctx.lineTo(gx, gy);
+        });
+
+        if (stroke.isClosed) {
+          ctx.closePath();
+          if (stroke.fill && !isErase) {
+            ctx.fill();
+          }
+        }
+        ctx.stroke();
+      }
+    }
 
     const px = ctx.getImageData(0, 0, gridW, gridH).data;
     for (let i = 0; i < gridW * gridH; i++) {
@@ -593,9 +741,9 @@ export function analyzePlasmaTypedText(params: {
     params.plateWidthIn,
     params.plateHeightIn,
     params.plateThicknessIn,
-    'type',
-    cleanText,
-    params.letterStyle === 'block-stencil',
+    'draw',
+    'Freehand Drawn Cutout',
+    Boolean(params.bridgeIslands),
   );
 }
 

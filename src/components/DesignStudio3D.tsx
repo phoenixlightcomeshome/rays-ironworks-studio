@@ -16,11 +16,13 @@ import {
   Box,
   Camera,
   Check,
+  CheckCircle2,
   ChevronDown,
   ClipboardList,
   Compass,
   Copy,
   Download,
+  Eraser,
   Eye,
   EyeOff,
   FileCode2,
@@ -45,6 +47,7 @@ import {
   RotateCw,
   Ruler,
   Search,
+  Shapes,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -86,12 +89,27 @@ import {
   DimensionTrustLevel,
   DrawingDescriptionSheet,
 } from './DrawingDescriptionSheet';
+import { FreehandDrawMenu, FreehandDrawTool } from './FreehandDrawMenu';
+import { IsometricDrawingModal } from './IsometricDrawingModal';
+import { PlasmaTechnicalDrawingSheet } from './PlasmaTechnicalDrawingSheet';
+import { ShopMeasurementTools } from './ShopMeasurementTools';
+import { SpinbuttonInput } from './SpinbuttonInput';
+import {
+  PlasmaPlateShape,
+  PlasmaPlateShapeParams,
+  PLASMA_PLATE_SHAPES,
+  formatShapeDimensions,
+  tracePlateCanvasPath,
+} from '../cad/plateShapes';
 import {
   PLASMA_PLACEHOLDER_MIN_WEB_IN,
   PlasmaCutAnalysis,
+  PlasmaDrawStroke,
   PlasmaLetterStyle,
+  analyzePlasmaDrawStrokes,
   analyzePlasmaImageElement,
   analyzePlasmaTypedText,
+  detectEnclosedLetters,
 } from '../utils/plasmaCutGeometry';
 import { isHeicFile } from '../utils/photoDeskew';
 import {
@@ -249,6 +267,66 @@ const SIZE_MODES: Array<{ id: SizeModeType; label: string }> = [
   { id: 'custom', label: 'Custom' },
   { id: 'artistic', label: 'Artistic' },
 ];
+
+export const PLASMA_THICKNESS_PRESETS: Array<{
+  value: number;
+  label: string;
+  fraction: string;
+  mm: string;
+}> = [
+  { value: 0.125, label: '1/8" (3.18 mm)', fraction: '1/8"', mm: '3.18 mm' },
+  { value: 0.1875, label: '3/16" (4.76 mm)', fraction: '3/16"', mm: '4.76 mm' },
+  { value: 0.25, label: '1/4" (6.35 mm)', fraction: '1/4"', mm: '6.35 mm' },
+  { value: 0.375, label: '3/8" (9.53 mm)', fraction: '3/8"', mm: '9.53 mm' },
+  { value: 0.5, label: '1/2" (12.70 mm)', fraction: '1/2"', mm: '12.70 mm' },
+  { value: 0.75, label: '3/4" (19.05 mm)', fraction: '3/4"', mm: '19.05 mm' },
+  { value: 1.0, label: '1" (25.40 mm)', fraction: '1"', mm: '25.40 mm' },
+];
+
+export const PLASMA_LETTER_STYLES: Array<{
+  id: PlasmaLetterStyle;
+  label: string;
+  isPlasmaFriendly?: boolean;
+}> = [
+  {
+    id: 'stencil',
+    label: 'Stencil (Plasma-Friendly — bridged letter centers)',
+    isPlasmaFriendly: true,
+  },
+  { id: 'block', label: 'Block' },
+  { id: 'bold', label: 'Bold' },
+  { id: 'serif', label: 'Serif' },
+  { id: 'narrow', label: 'Narrow' },
+  { id: 'script', label: 'Script' },
+];
+
+function smoothPlasmaPoints(
+  pts: Array<[number, number]>,
+  iterations = 1,
+  isClosed = false,
+): Array<[number, number]> {
+  if (pts.length < 3) return pts;
+  let curr = pts;
+  for (let it = 0; it < iterations; it++) {
+    const next: Array<[number, number]> = [];
+    const len = curr.length;
+    if (!isClosed) next.push(curr[0]);
+    const start = isClosed ? 0 : 1;
+    const end = isClosed ? len : len - 1;
+    for (let i = start; i < end; i++) {
+      const p0 = curr[(i - 1 + len) % len];
+      const p1 = curr[i];
+      const p2 = curr[(i + 1) % len];
+      next.push([
+        p0[0] * 0.25 + p1[0] * 0.5 + p2[0] * 0.25,
+        p0[1] * 0.25 + p1[1] * 0.5 + p2[0] * 0.25,
+      ]);
+    }
+    if (!isClosed) next.push(curr[len - 1]);
+    curr = next;
+  }
+  return curr;
+}
 
 function hslToHex(h: number, s: number, l: number): string {
   const sn = s / 100;
@@ -502,14 +580,27 @@ export function DesignStudio3D({
 
   // Plasma Cut 3D Extruded Steel Plate Tool state
   const [plasmaCutEnabled, setPlasmaCutEnabled] = useState(false);
-  const [plasmaInputSource, setPlasmaInputSource] = useState<'type' | 'upload'>('type');
+  const [plasmaInputSource, setPlasmaInputSource] = useState<'type' | 'upload' | 'draw'>('type');
   const [plasmaText, setPlasmaText] = useState('RAY');
   const [plasmaLetterStyle, setPlasmaLetterStyle] =
-    useState<PlasmaLetterStyle>('block-stencil');
+    useState<PlasmaLetterStyle>('stencil');
   const [plasmaLetterHeightIn, setPlasmaLetterHeightIn] = useState(7.5);
   const [plasmaPlateWIn, setPlasmaPlateWIn] = useState(24);
   const [plasmaPlateHIn, setPlasmaPlateHIn] = useState(12);
   const [plasmaPlateThicknessIn, setPlasmaPlateThicknessIn] = useState(0.1875);
+  const [plasmaPlateShape, setPlasmaPlateShape] = useState<PlasmaPlateShape>('rectangle');
+  const [plasmaPlateArchHeightIn, setPlasmaPlateArchHeightIn] = useState(4);
+  const [plasmaPlateCornerRadiusIn, setPlasmaPlateCornerRadiusIn] = useState(0.5);
+
+  const plasmaPlateShapeParams: PlasmaPlateShapeParams = useMemo(() => ({
+    shape: plasmaPlateShape,
+    widthIn: plasmaPlateWIn,
+    heightIn: plasmaPlateHIn,
+    archHeightIn: plasmaPlateArchHeightIn,
+    cornerRadiusIn: plasmaPlateCornerRadiusIn,
+    radiusIn: plasmaPlateShape === 'circle' ? +(plasmaPlateWIn / 2).toFixed(2) : undefined,
+  }), [plasmaPlateShape, plasmaPlateWIn, plasmaPlateHIn, plasmaPlateArchHeightIn, plasmaPlateCornerRadiusIn]);
+
   const [plasmaPlacement, setPlasmaPlacement] = useState<'front' | 'standalone'>('front');
   const [plasmaUploadUrl, setPlasmaUploadUrl] = useState<string | null>(null);
   const [plasmaUploadLabel, setPlasmaUploadLabel] = useState<string>('');
@@ -521,6 +612,28 @@ export function DesignStudio3D({
   const [drawingDescTrust, setDrawingDescTrust] =
     useState<DimensionTrustLevel>('ASSUMED');
   const plasmaUploadInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Freehand Draw state for Plasma Cut
+  const [plasmaDrawStrokes, setPlasmaDrawStrokes] = useState<PlasmaDrawStroke[]>([]);
+  const [plasmaDrawActiveStroke, setPlasmaDrawActiveStroke] =
+    useState<PlasmaDrawStroke | null>(null);
+  const [plasmaDrawTool, setPlasmaDrawTool] = useState<FreehandDrawTool>('pen');
+  const [plasmaDrawRedoStack, setPlasmaDrawRedoStack] = useState<PlasmaDrawStroke[][]>([]);
+  const [plasmaDrawStartPoint, setPlasmaDrawStartPoint] = useState<[number, number] | null>(null);
+  const [plasmaDrawWidthIn, setPlasmaDrawWidthIn] = useState<number>(0.25);
+  const [plasmaDrawFillClosed, setPlasmaDrawFillClosed] = useState<boolean>(true);
+  const [plasmaDrawBridgeIslands, setPlasmaDrawBridgeIslands] = useState<boolean>(true);
+  const plasmaDrawCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Plasma Technical Drawing Sheet & Isometric View Modals
+  const [showPlasmaTechSheet, setShowPlasmaTechSheet] = useState(false);
+  const [showStudioIsoModal, setShowStudioIsoModal] = useState(false);
+  const [studioIsoModalTarget, setStudioIsoModalTarget] = useState<'piece' | 'plasma'>('piece');
+
+  // Freehand Draw state for 2D Blueprint Annotations
+  const [blueprintDrawTool, setBlueprintDrawTool] = useState<FreehandDrawTool>('pen');
+  const [blueprintDrawRedoStack, setBlueprintDrawRedoStack] = useState<ConfiguratorState['freeDrawStrokes2D'][]>([]);
+  const [blueprintDrawStartPoint, setBlueprintDrawStartPoint] = useState<[number, number] | null>(null);
 
   const [status, setStatus] = useState<{
     text: string;
@@ -588,10 +701,11 @@ export function DesignStudio3D({
               label: plasmaAnalysis.label,
               islandCount: plasmaAnalysis.islandCount,
               thinWebCount: plasmaAnalysis.thinWebCount,
+              shape: plasmaPlateShape,
             }
           : null,
       ),
-    [config, plasmaCutEnabled, plasmaAnalysis],
+    [config, plasmaCutEnabled, plasmaAnalysis, plasmaPlateShape],
   );
   const engMetrics = useMemo(() => computeEngineeringMetrics(config), [config]);
 
@@ -804,6 +918,30 @@ export function DesignStudio3D({
         widthIn: next.plateWidthIn,
         heightIn: next.plateHeightIn,
         thicknessIn: next.plateThicknessIn,
+        shape: plasmaPlateShape,
+        shapeParams: plasmaPlateShapeParams,
+        loopsNorm: next.loopsNorm,
+        placement: plasmaPlacement,
+      });
+      return;
+    }
+
+    if (plasmaInputSource === 'draw') {
+      const next = analyzePlasmaDrawStrokes({
+        strokes: plasmaDrawStrokes,
+        plateWidthIn: plasmaPlateWIn,
+        plateHeightIn: plasmaPlateHIn,
+        plateThicknessIn: plasmaPlateThicknessIn,
+        bridgeIslands: plasmaDrawBridgeIslands,
+      });
+      setPlasmaAnalysis(next);
+      sceneRef.current?.setPlasmaCutoutPlate({
+        enabled: true,
+        widthIn: next.plateWidthIn,
+        heightIn: next.plateHeightIn,
+        thicknessIn: next.plateThicknessIn,
+        shape: plasmaPlateShape,
+        shapeParams: plasmaPlateShapeParams,
         loopsNorm: next.loopsNorm,
         placement: plasmaPlacement,
       });
@@ -837,6 +975,8 @@ export function DesignStudio3D({
         widthIn: next.plateWidthIn,
         heightIn: next.plateHeightIn,
         thicknessIn: next.plateThicknessIn,
+        shape: plasmaPlateShape,
+        shapeParams: plasmaPlateShapeParams,
         loopsNorm: next.loopsNorm,
         placement: plasmaPlacement,
       });
@@ -854,12 +994,16 @@ export function DesignStudio3D({
     plasmaPlateWIn,
     plasmaPlateHIn,
     plasmaPlateThicknessIn,
+    plasmaPlateShape,
+    plasmaPlateShapeParams,
     plasmaPlacement,
     plasmaUploadUrl,
     plasmaUploadLabel,
     plasmaThresh,
     plasmaInvert,
     plasmaBridgeIslands,
+    plasmaDrawStrokes,
+    plasmaDrawBridgeIslands,
   ]);
 
   // Sync Live Portal options (swing test, explode view, stage backdrop, shadow, tilt, lighting)
@@ -1066,13 +1210,32 @@ export function DesignStudio3D({
             ],
           }
         : config;
-      drawBlueprint(blueprintCanvasRef.current, mergedConfig, uploadedPhoto, {
-        pendingStart: pendingDimStart,
-        pendingCalStart,
-        mode: photo2DMode,
-        selectedDimId: selectedPhotoDimId,
-        onPhotoLoaded: () => setPhotoReliefLoadVer((v) => v + 1),
-      });
+      drawBlueprint(
+        blueprintCanvasRef.current,
+        mergedConfig,
+        uploadedPhoto,
+        {
+          pendingStart: pendingDimStart,
+          pendingCalStart,
+          mode: photo2DMode,
+          selectedDimId: selectedPhotoDimId,
+          onPhotoLoaded: () => setPhotoReliefLoadVer((v) => v + 1),
+        },
+        plasmaCutEnabled
+          ? {
+              enabled: true,
+              widthIn: plasmaPlateWIn,
+              heightIn: plasmaPlateHIn,
+              thicknessIn: plasmaPlateThicknessIn,
+              shape: plasmaPlateShape,
+              shapeParams: plasmaPlateShapeParams,
+              loopsNorm: plasmaAnalysis?.loopsNorm || [],
+              label: plasmaAnalysis?.label,
+              islandCount: plasmaAnalysis?.islandCount || 0,
+              thinWebCount: plasmaAnalysis?.thinWebCount || 0,
+            }
+          : null,
+      );
     }
   }, [
     config,
@@ -1085,6 +1248,13 @@ export function DesignStudio3D({
     photo2DMode,
     selectedPhotoDimId,
     photoReliefLoadVer,
+    plasmaCutEnabled,
+    plasmaPlateWIn,
+    plasmaPlateHIn,
+    plasmaPlateThicknessIn,
+    plasmaPlateShape,
+    plasmaPlateShapeParams,
+    plasmaAnalysis,
   ]);
 
   // Redraw Dedicated Technical Drawing sheet when active or config changes
@@ -1236,6 +1406,108 @@ export function DesignStudio3D({
     activeStroke,
     signImgLoadedVer,
     fontLoadVer,
+  ]);
+
+  // Render 2D Freehand Draw canvas for Plasma Cut Steel Plate
+  useEffect(() => {
+    const pad = plasmaDrawCanvasRef.current;
+    if (!pad) return;
+    const ctx = pad.getContext('2d');
+    if (!ctx) return;
+
+    const W = pad.width;
+    const H = pad.height;
+
+    // Dark brushed steel plate background
+    ctx.fillStyle = '#18191d';
+    ctx.fillRect(0, 0, W, H);
+
+    // Subtle plate grid divisions
+    ctx.strokeStyle = '#27292f';
+    ctx.lineWidth = 1;
+    const gridCols = Math.max(4, Math.round(plasmaPlateWIn / 3));
+    const gridRows = Math.max(3, Math.round(plasmaPlateHIn / 3));
+    for (let c = 1; c < gridCols; c++) {
+      const gx = (c * W) / gridCols;
+      ctx.beginPath();
+      ctx.moveTo(gx, 0);
+      ctx.lineTo(gx, H);
+      ctx.stroke();
+    }
+    for (let r = 1; r < gridRows; r++) {
+      const gy = (r * H) / gridRows;
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      ctx.lineTo(W, gy);
+      ctx.stroke();
+    }
+
+    // Plate edge margin guide (safe kerf margin)
+    ctx.strokeStyle = '#44464f';
+    ctx.setLineDash([3, 3]);
+    const marginPxX = Math.round(W * 0.03);
+    const marginPxY = Math.round(H * 0.04);
+    ctx.strokeRect(marginPxX, marginPxY, W - marginPxX * 2, H - marginPxY * 2);
+    ctx.setLineDash([]);
+
+    // Draw all committed strokes + active stroke
+    const allStrokes = plasmaDrawActiveStroke
+      ? [...plasmaDrawStrokes, plasmaDrawActiveStroke]
+      : plasmaDrawStrokes;
+
+    allStrokes.forEach((s) => {
+      if (!s.points || s.points.length === 0) return;
+      const isErase = Boolean(s.isErase);
+      const linePx = Math.max(
+        3,
+        Math.round((s.widthNorm || 0.035) * Math.min(W, H)),
+      );
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.lineWidth = linePx;
+
+      if (isErase) {
+        ctx.strokeStyle = '#18191d';
+        ctx.fillStyle = '#18191d';
+      } else {
+        ctx.strokeStyle = '#f59e0b';
+        ctx.fillStyle = s.fill && s.isClosed ? 'rgba(245, 158, 11, 0.42)' : '#f59e0b';
+      }
+
+      if (s.points.length === 1) {
+        const [nx, ny] = s.points[0];
+        ctx.beginPath();
+        ctx.arc(nx * W, ny * H, linePx / 2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        s.points.forEach(([nx, ny], idx) => {
+          const gx = nx * W;
+          const gy = ny * H;
+          if (idx === 0) ctx.moveTo(gx, gy);
+          else ctx.lineTo(gx, gy);
+        });
+        if (s.isClosed) {
+          ctx.closePath();
+          if (s.fill && !isErase) {
+            ctx.fill();
+          }
+        }
+        ctx.stroke();
+      }
+    });
+
+    // Plate gold border
+    ctx.strokeStyle = '#c9883d';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(1, 1, W - 2, H - 2);
+  }, [
+    plasmaDrawStrokes,
+    plasmaDrawActiveStroke,
+    plasmaPlateWIn,
+    plasmaPlateHIn,
+    plasmaInputSource,
+    activeFabricateTool,
   ]);
 
   // Trigger resize and render when switching back to 3D viewport
@@ -2134,6 +2406,166 @@ export function DesignStudio3D({
     }
   };
 
+  // Freehand Draw handlers for Plasma Cut Steel Plate (Pen, Marker, Eraser, Line, Circle, Rectangle, Undo, Redo, Clear)
+  const handlePlasmaDrawPointerDown = (
+    e: ReactPointerEvent<HTMLCanvasElement>,
+  ) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const canvas = plasmaDrawCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.01, Math.min(0.99, (e.clientY - rect.top) / rect.height));
+
+    const isErase = plasmaDrawTool === 'eraser';
+    const isMarker = plasmaDrawTool === 'marker';
+    const widthNorm = isErase
+      ? Math.max(0.04, (plasmaDrawWidthIn * 1.8) / Math.max(6, plasmaPlateWIn))
+      : isMarker
+        ? Math.max(0.035, (plasmaDrawWidthIn * 1.5) / Math.max(6, plasmaPlateWIn))
+        : Math.max(0.02, plasmaDrawWidthIn / Math.max(6, plasmaPlateWIn));
+
+    setPlasmaDrawStartPoint([nx, ny]);
+
+    setPlasmaDrawActiveStroke({
+      id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      points: [[nx, ny]],
+      isClosed: false,
+      isErase,
+      widthNorm,
+      fill: plasmaDrawFillClosed,
+    });
+    setPlasmaInputSource('draw');
+    setPlasmaCutEnabled(true);
+  };
+
+  const handlePlasmaDrawPointerMove = (
+    e: ReactPointerEvent<HTMLCanvasElement>,
+  ) => {
+    if (!plasmaDrawActiveStroke) return;
+    const canvas = plasmaDrawCanvasRef.current;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0.01, Math.min(0.99, (e.clientY - rect.top) / rect.height));
+
+    if (plasmaDrawTool === 'line' && plasmaDrawStartPoint) {
+      setPlasmaDrawActiveStroke((prev) =>
+        prev
+          ? {
+              ...prev,
+              points: [plasmaDrawStartPoint, [nx, ny]],
+              isClosed: false,
+            }
+          : null,
+      );
+    } else if (plasmaDrawTool === 'circle' && plasmaDrawStartPoint) {
+      const [cx, cy] = plasmaDrawStartPoint;
+      const r = Math.max(0.01, Math.hypot(nx - cx, ny - cy));
+      const circlePts: Array<[number, number]> = [];
+      const numPts = 32;
+      for (let i = 0; i < numPts; i++) {
+        const a = (i / numPts) * Math.PI * 2;
+        const px = Math.max(0.01, Math.min(0.99, cx + r * Math.cos(a)));
+        const py = Math.max(0.01, Math.min(0.99, cy + r * Math.sin(a)));
+        circlePts.push([px, py]);
+      }
+      setPlasmaDrawActiveStroke((prev) =>
+        prev
+          ? {
+              ...prev,
+              points: circlePts,
+              isClosed: true,
+              fill: plasmaDrawFillClosed,
+            }
+          : null,
+      );
+    } else if (plasmaDrawTool === 'rectangle' && plasmaDrawStartPoint) {
+      const [x0, y0] = plasmaDrawStartPoint;
+      const rectPts: Array<[number, number]> = [
+        [x0, y0],
+        [nx, y0],
+        [nx, ny],
+        [x0, ny],
+        [x0, y0],
+      ];
+      setPlasmaDrawActiveStroke((prev) =>
+        prev
+          ? {
+              ...prev,
+              points: rectPts,
+              isClosed: true,
+              fill: plasmaDrawFillClosed,
+            }
+          : null,
+      );
+    } else {
+      // Pen, Marker, Eraser: continuous stroke
+      setPlasmaDrawActiveStroke((prev) =>
+        prev ? { ...prev, points: [...prev.points, [nx, ny]] } : null,
+      );
+    }
+  };
+
+  const handlePlasmaDrawPointerUp = () => {
+    if (!plasmaDrawActiveStroke) return;
+    const finished = plasmaDrawActiveStroke;
+    setPlasmaDrawActiveStroke(null);
+    setPlasmaDrawStartPoint(null);
+    if (finished.points.length > 0) {
+      setPlasmaDrawStrokes((prev) => [...prev, finished]);
+      setPlasmaDrawRedoStack([]); // New stroke clears redo stack
+    }
+  };
+
+  const handlePlasmaDrawCloseShape = () => {
+    setPlasmaDrawStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      if (last.points.length < 3 || last.isClosed) return prev;
+      const closed: PlasmaDrawStroke = {
+        ...last,
+        isClosed: true,
+        fill: plasmaDrawFillClosed,
+      };
+      return [...prev.slice(0, -1), closed];
+    });
+  };
+
+  const handlePlasmaDrawSmooth = () => {
+    setPlasmaDrawStrokes((prev) =>
+      prev.map((s) => ({
+        ...s,
+        points: smoothPlasmaPoints(s.points, 2, s.isClosed),
+      })),
+    );
+  };
+
+  const handlePlasmaDrawUndo = () => {
+    setPlasmaDrawStrokes((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      setPlasmaDrawRedoStack((r) => [...r, [last]]);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handlePlasmaDrawRedo = () => {
+    setPlasmaDrawRedoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const restored = prev[prev.length - 1];
+      setPlasmaDrawStrokes((s) => [...s, ...restored]);
+      return prev.slice(0, -1);
+    });
+  };
+
+  const handlePlasmaDrawClear = () => {
+    if (plasmaDrawStrokes.length > 0) {
+      setPlasmaDrawRedoStack((r) => [...r, plasmaDrawStrokes]);
+      setPlasmaDrawStrokes([]);
+    }
+  };
+
   // Free drawing handlers for 3D overlay
   const handle3DDrawDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (interactionMode !== 'draw') return;
@@ -2315,15 +2747,32 @@ export function DesignStudio3D({
     photoDragRef.current = null;
   };
 
-  // Pointer handlers for 2D Blueprint (free drawing + photo tap-to-dimension / calibrate + picket select)
+  // Pointer handlers for 2D Blueprint (free drawing with pen, marker, eraser, line, circle, rectangle + photo tap-to-dimension / calibrate + picket select)
   const handle2DCanvasDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const pt = getCanvasNormPos(blueprintCanvasRef.current, e);
     if (!pt) return;
     if (interactionMode === 'draw') {
       e.currentTarget.setPointerCapture(e.pointerId);
+
+      if (blueprintDrawTool === 'eraser') {
+        // Erase closest stroke to pointer tap
+        setConfig((prev) => ({
+          ...prev,
+          freeDrawStrokes2D: prev.freeDrawStrokes2D.filter((s) => {
+            return !s.points.some(([sx, sy]) => Math.hypot(sx - pt[0], sy - pt[1]) < 0.05);
+          }),
+        }));
+        return;
+      }
+
+      setBlueprintDrawStartPoint(pt);
+      const isMarker = blueprintDrawTool === 'marker';
+      const strokeColor = isMarker ? 'rgba(232, 163, 23, 0.45)' : config.freeDrawColor;
+      const strokeWidth = isMarker ? Math.max(8, config.freeDrawWidth * 2.2) : config.freeDrawWidth;
+
       setActiveFreeStroke2D({
-        color: config.freeDrawColor,
-        width: config.freeDrawWidth,
+        color: strokeColor,
+        width: strokeWidth,
         points: [pt],
       });
       return;
@@ -2354,20 +2803,56 @@ export function DesignStudio3D({
     if (!activeFreeStroke2D || interactionMode !== 'draw') return;
     const pt = getCanvasNormPos(blueprintCanvasRef.current, e);
     if (!pt) return;
-    setActiveFreeStroke2D((prev) =>
-      prev ? { ...prev, points: [...prev.points, pt] } : null,
-    );
+
+    if (blueprintDrawTool === 'line' && blueprintDrawStartPoint) {
+      setActiveFreeStroke2D((prev) =>
+        prev ? { ...prev, points: [blueprintDrawStartPoint, pt] } : null,
+      );
+    } else if (blueprintDrawTool === 'circle' && blueprintDrawStartPoint) {
+      const [cx, cy] = blueprintDrawStartPoint;
+      const r = Math.max(0.01, Math.hypot(pt[0] - cx, pt[1] - cy));
+      const circlePts: Array<[number, number]> = [];
+      const numPts = 32;
+      for (let i = 0; i < numPts; i++) {
+        const a = (i / numPts) * Math.PI * 2;
+        const px = Math.max(0.01, Math.min(0.99, cx + r * Math.cos(a)));
+        const py = Math.max(0.01, Math.min(0.99, cy + r * Math.sin(a)));
+        circlePts.push([px, py]);
+      }
+      setActiveFreeStroke2D((prev) =>
+        prev ? { ...prev, points: circlePts } : null,
+      );
+    } else if (blueprintDrawTool === 'rectangle' && blueprintDrawStartPoint) {
+      const [x0, y0] = blueprintDrawStartPoint;
+      const rectPts: Array<[number, number]> = [
+        [x0, y0],
+        [pt[0], y0],
+        [pt[0], pt[1]],
+        [x0, pt[1]],
+        [x0, y0],
+      ];
+      setActiveFreeStroke2D((prev) =>
+        prev ? { ...prev, points: rectPts } : null,
+      );
+    } else {
+      // Pen & Marker continuous stroke
+      setActiveFreeStroke2D((prev) =>
+        prev ? { ...prev, points: [...prev.points, pt] } : null,
+      );
+    }
   };
 
   const handle2DCanvasUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (activeFreeStroke2D) {
       const finished = activeFreeStroke2D;
       setActiveFreeStroke2D(null);
+      setBlueprintDrawStartPoint(null);
       if (finished.points.length > 0) {
         setConfig((prev) => ({
           ...prev,
           freeDrawStrokes2D: [...prev.freeDrawStrokes2D, finished],
         }));
+        setBlueprintDrawRedoStack([]); // New stroke clears redo stack
       }
       return;
     }
@@ -5136,6 +5621,14 @@ export function DesignStudio3D({
           activeTab={studioDrawingTab}
           onChangeTab={setStudioDrawingTab}
           onStartQuote={handleDrawingsStartQuote}
+          plasmaPlateProps={{
+            plateWidthIn: plasmaPlateWIn,
+            plateHeightIn: plasmaPlateHIn,
+            plateThicknessIn: plasmaPlateThicknessIn,
+            plasmaAnalysis: plasmaAnalysis,
+            onDownloadDxf: handleDownloadDxf,
+          }}
+          config={config}
         />
       )}
 
@@ -5652,6 +6145,18 @@ export function DesignStudio3D({
                     <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                     Place Accents
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStudioIsoModalTarget('piece');
+                      setShowStudioIsoModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold border border-[#38bdf8]/50 bg-[#0d1829] text-[#7dd3fc] hover:border-[#38bdf8] cursor-pointer"
+                    title="Open Isometric Technical Drawing View / Export PDF & PNG"
+                  >
+                    <Box className="w-3.5 h-3.5" aria-hidden="true" />
+                    Isometric View / Print
+                  </button>
                 </div>
 
                 <span className="text-[11px] text-[#a8a29a]">
@@ -5671,86 +6176,85 @@ export function DesignStudio3D({
 
               {/* Free Drawing Toolbar (works on BOTH 2D & 3D) */}
               {interactionMode === 'draw' && (
-                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#2a2a2e]">
-                  <label className="inline-flex items-center gap-1.5 text-[11px] text-[#cfc9bf]">
-                    <span>Color</span>
-                    <input
-                      type="color"
-                      aria-label="Free drawing color"
-                      value={config.freeDrawColor}
-                      onChange={(e) =>
+                <div className="pt-2 border-t border-[#2a2a2e]">
+                  <FreehandDrawMenu
+                    mode="blueprint"
+                    activeTool={blueprintDrawTool}
+                    onChangeTool={setBlueprintDrawTool}
+                    canUndo={
+                      is2DView
+                        ? config.freeDrawStrokes2D.length > 0
+                        : config.freeDrawStrokes3D.length > 0
+                    }
+                    canRedo={is2DView && blueprintDrawRedoStack.length > 0}
+                    onUndo={() => {
+                      if (is2DView) {
+                        if (config.freeDrawStrokes2D.length === 0) return;
+                        const last =
+                          config.freeDrawStrokes2D[
+                            config.freeDrawStrokes2D.length - 1
+                          ];
+                        setBlueprintDrawRedoStack((prev) => [...prev, [last]]);
                         setConfig((prev) => ({
                           ...prev,
-                          freeDrawColor: e.target.value,
-                        }))
-                      }
-                      className="w-8 h-6 rounded bg-transparent border border-[#2a2a2e] cursor-pointer"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-[11px] text-[#cfc9bf]">
-                    <span>Width ({config.freeDrawWidth}px)</span>
-                    <input
-                      type="range"
-                      aria-label="Free drawing line width"
-                      min={1}
-                      max={14}
-                      value={config.freeDrawWidth}
-                      onChange={(e) =>
+                          freeDrawStrokes2D: prev.freeDrawStrokes2D.slice(0, -1),
+                        }));
+                      } else {
                         setConfig((prev) => ({
                           ...prev,
-                          freeDrawWidth: +e.target.value,
-                        }))
+                          freeDrawStrokes3D: prev.freeDrawStrokes3D.slice(0, -1),
+                        }));
                       }
-                      className="w-24 accent-[#c9883d]"
-                    />
-                  </label>
-                  <div className="flex items-center gap-1.5 ml-auto">
-                    <button
-                      type="button"
-                      disabled={
-                        is2DView
-                          ? config.freeDrawStrokes2D.length === 0
-                          : config.freeDrawStrokes3D.length === 0
+                    }}
+                    onRedo={() => {
+                      if (is2DView && blueprintDrawRedoStack.length > 0) {
+                        const toRestore =
+                          blueprintDrawRedoStack[
+                            blueprintDrawRedoStack.length - 1
+                          ];
+                        setBlueprintDrawRedoStack((prev) => prev.slice(0, -1));
+                        setConfig((prev) => ({
+                          ...prev,
+                          freeDrawStrokes2D: [
+                            ...prev.freeDrawStrokes2D,
+                            ...toRestore,
+                          ],
+                        }));
                       }
-                      onClick={() =>
-                        setConfig((prev) =>
-                          is2DView
-                            ? {
-                                ...prev,
-                                freeDrawStrokes2D:
-                                  prev.freeDrawStrokes2D.slice(0, -1),
-                              }
-                            : {
-                                ...prev,
-                                freeDrawStrokes3D:
-                                  prev.freeDrawStrokes3D.slice(0, -1),
-                              },
-                        )
+                    }}
+                    onClear={() => {
+                      if (is2DView) {
+                        if (config.freeDrawStrokes2D.length > 0) {
+                          setBlueprintDrawRedoStack((prev) => [
+                            ...prev,
+                            config.freeDrawStrokes2D,
+                          ]);
+                          setConfig((prev) => ({
+                            ...prev,
+                            freeDrawStrokes2D: [],
+                          }));
+                        }
+                      } else {
+                        setConfig((prev) => ({
+                          ...prev,
+                          freeDrawStrokes3D: [],
+                        }));
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#18181b] text-xs text-[#cfc9bf] hover:text-[#e8a317] disabled:opacity-45 cursor-pointer"
-                    >
-                      <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      Undo
-                    </button>
-                    <button
-                      type="button"
-                      disabled={
-                        is2DView
-                          ? config.freeDrawStrokes2D.length === 0
-                          : config.freeDrawStrokes3D.length === 0
-                      }
-                      onClick={() =>
-                        setConfig((prev) =>
-                          is2DView
-                            ? { ...prev, freeDrawStrokes2D: [] }
-                            : { ...prev, freeDrawStrokes3D: [] },
-                        )
-                      }
-                      className="px-2.5 py-1 rounded border border-[#2a2a2e] bg-[#18181b] text-xs text-[#cfc9bf] hover:text-[#e8a317] disabled:opacity-45 cursor-pointer"
-                    >
-                      Clear
-                    </button>
-                  </div>
+                    }}
+                    activeColor={config.freeDrawColor}
+                    onChangeColor={(color) =>
+                      setConfig((prev) => ({ ...prev, freeDrawColor: color }))
+                    }
+                    strokeWidthPx={config.freeDrawWidth}
+                    onChangeStrokeWidthPx={(w) =>
+                      setConfig((prev) => ({ ...prev, freeDrawWidth: w }))
+                    }
+                    strokeCount={
+                      is2DView
+                        ? config.freeDrawStrokes2D.length
+                        : config.freeDrawStrokes3D.length
+                    }
+                  />
                 </div>
               )}
 
@@ -6062,79 +6566,133 @@ export function DesignStudio3D({
                     </div>
                   </div>
 
-                  {/* Two Inputs Side by Side: TYPE and UPLOAD */}
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {/* Input 1: TYPE */}
-                    <div
-                      className={`rounded-lg border p-3 space-y-2 ${
+                  {/* Input Source Tabs: 1. TYPE, 2. FREEHAND DRAW, 3. UPLOAD */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlasmaInputSource('type');
+                        setPlasmaCutEnabled(true);
+                      }}
+                      className={`px-3 py-2 rounded-lg border text-xs font-bold text-left transition-colors cursor-pointer flex items-center justify-between ${
                         plasmaInputSource === 'type'
-                          ? 'border-[#e8a317] bg-[#1a1814]'
-                          : 'border-[#2a2a2e] bg-[#101012]'
+                          ? 'border-[#e8a317] bg-[#1f1b13] text-[#f59e0b]'
+                          : 'border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:border-[#3a3a40]'
                       }`}
                     >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        1. TYPE (Word / Name)
+                      </span>
+                      {plasmaInputSource === 'type' && (
+                        <span className="w-2 h-2 rounded-full bg-[#e8a317] shrink-0" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlasmaInputSource('draw');
+                        setPlasmaCutEnabled(true);
+                      }}
+                      className={`px-3 py-2 rounded-lg border text-xs font-bold text-left transition-colors cursor-pointer flex items-center justify-between ${
+                        plasmaInputSource === 'draw'
+                          ? 'border-[#f59e0b] bg-[#22170b] text-[#fbbf24]'
+                          : 'border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:border-[#3a3a40]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        2. FREEHAND DRAW
+                      </span>
+                      {plasmaInputSource === 'draw' && (
+                        <span className="w-2 h-2 rounded-full bg-[#f59e0b] shrink-0" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPlasmaInputSource('upload');
+                        setPlasmaCutEnabled(true);
+                      }}
+                      className={`px-3 py-2 rounded-lg border text-xs font-bold text-left transition-colors cursor-pointer flex items-center justify-between ${
+                        plasmaInputSource === 'upload'
+                          ? 'border-[#38bdf8] bg-[#0f1724] text-[#7dd3fc]'
+                          : 'border-[#2a2a2e] bg-[#101012] text-[#cfc9bf] hover:border-[#3a3a40]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 truncate">
+                        <Upload className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        3. UPLOAD (Silhouette)
+                      </span>
+                      {plasmaInputSource === 'upload' && (
+                        <span className="w-2 h-2 rounded-full bg-[#38bdf8] shrink-0" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Active Input Panel */}
+                  {plasmaInputSource === 'type' && (
+                    <div className="rounded-lg border border-[#e8a317] bg-[#1a1814] p-3 space-y-2.5">
                       <div className="flex items-center justify-between">
-                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#e8a317]">
-                          1. TYPE (Word / Name Cutout)
+                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#e8a317] flex items-center gap-1.5">
+                          <Type className="w-3.5 h-3.5" aria-hidden="true" />
+                          Type Lettering / Monogram (Word Cutout)
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlasmaInputSource('type');
-                            setPlasmaCutEnabled(true);
-                          }}
-                          className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                            plasmaInputSource === 'type'
-                              ? 'bg-[#e8a317] text-[#141210]'
-                              : 'bg-[#18181b] text-[#cfc9bf] border border-[#2a2a2e]'
-                          }`}
-                        >
-                          {plasmaInputSource === 'type' ? 'Active Input' : 'Use TYPE'}
-                        </button>
+                        <span className="text-[10px] text-[#a8a29a]">
+                          Browser fonts only · Real 3D steel extrusion
+                        </span>
                       </div>
 
                       <input
                         type="text"
                         aria-label="Word or name to plasma cut"
                         value={plasmaText}
-                        maxLength={22}
-                        onFocus={() => {
-                          setPlasmaInputSource('type');
-                          setPlasmaCutEnabled(true);
-                        }}
+                        maxLength={24}
                         onChange={(e) => {
                           setPlasmaText(e.target.value);
                           setPlasmaInputSource('type');
                           setPlasmaCutEnabled(true);
                         }}
                         placeholder="Type word or name (e.g. RAY)"
-                        className="w-full px-2.5 py-1.5 rounded border border-[#2a2a2e] bg-[#0b0b0e] text-white font-bold tracking-[0.06em]"
+                        className="w-full px-3 py-1.5 rounded border border-[#2a2a2e] bg-[#0b0b0e] text-white font-bold tracking-[0.06em]"
                       />
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="flex flex-col gap-0.5 text-[11px] text-[#cfc9bf]">
-                          <span>Letter Style</span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <label className="flex flex-col gap-1 text-[11px] text-[#cfc9bf]">
+                          <span className="font-semibold text-[#e2ded5]">Letter Style (Fonts)</span>
                           <select
-                            value={plasmaLetterStyle}
+                            value={
+                              plasmaLetterStyle === 'block-stencil'
+                                ? 'stencil'
+                                : plasmaLetterStyle === 'condensed'
+                                  ? 'narrow'
+                                  : plasmaLetterStyle
+                            }
                             onChange={(e) => {
                               setPlasmaLetterStyle(e.target.value as PlasmaLetterStyle);
                               setPlasmaInputSource('type');
                               setPlasmaCutEnabled(true);
                             }}
-                            className="px-2 py-1 rounded bg-[#0b0b0e] border border-[#2a2a2e] text-white"
+                            className="px-2.5 py-1.5 rounded bg-[#0b0b0e] border border-[#2a2a2e] text-white text-xs"
                           >
-                            <option value="block-stencil">Block Stencil (Bridged)</option>
-                            <option value="block">Plain Block (Unbridged)</option>
-                            <option value="condensed">Condensed Block</option>
+                            {PLASMA_LETTER_STYLES.map((st) => (
+                              <option key={st.id} value={st.id}>
+                                {st.label}
+                              </option>
+                            ))}
                           </select>
                         </label>
-                        <label className="flex flex-col gap-0.5 text-[11px] text-[#cfc9bf]">
-                          <span>
-                            Letter Size: {plasmaLetterHeightIn.toFixed(1)}&quot; ({(plasmaLetterHeightIn * 25.4).toFixed(0)} mm)
-                          </span>
+                        <label className="flex flex-col gap-1 text-[11px] text-[#cfc9bf]">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-[#e2ded5]">Letter Height</span>
+                            <span className="text-white font-mono">
+                              {plasmaLetterHeightIn.toFixed(1)}&quot; ({(plasmaLetterHeightIn * 25.4).toFixed(0)} mm)
+                            </span>
+                          </div>
                           <input
                             type="range"
                             min={2.5}
-                            max={Math.max(4, plasmaPlateHIn * 0.85)}
+                            max={Math.max(4, plasmaPlateHIn * 0.88)}
                             step={0.5}
                             value={plasmaLetterHeightIn}
                             onChange={(e) => {
@@ -6146,36 +6704,121 @@ export function DesignStudio3D({
                           />
                         </label>
                       </div>
-                    </div>
 
-                    {/* Input 2: UPLOAD (Luminance Threshold Cutout) */}
-                    <div
-                      className={`rounded-lg border p-3 space-y-2 ${
-                        plasmaInputSource === 'upload'
-                          ? 'border-[#38bdf8] bg-[#0f1724]'
-                          : 'border-[#2a2a2e] bg-[#101012]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#7dd3fc]">
-                          2. UPLOAD (Image Outline Luminance Cut)
-                        </span>
-                        {plasmaUploadUrl && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPlasmaInputSource('upload');
-                              setPlasmaCutEnabled(true);
-                            }}
-                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer ${
-                              plasmaInputSource === 'upload'
-                                ? 'bg-[#38bdf8] text-[#091526]'
-                                : 'bg-[#18181b] text-[#cfc9bf] border border-[#2a2a2e]'
-                            }`}
-                          >
-                            {plasmaInputSource === 'upload' ? 'Active Input' : 'Use UPLOAD'}
-                          </button>
+                      {/* Lettering Counter / Bridge helper note */}
+                      {detectEnclosedLetters(plasmaText).length > 0 &&
+                        plasmaLetterStyle !== 'stencil' &&
+                        plasmaLetterStyle !== 'block-stencil' && (
+                          <div className="flex items-start gap-1.5 rounded border border-amber-600/60 bg-amber-950/40 px-2.5 py-1.5 text-[11px] text-amber-200">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                            <span>
+                              Letters in your text have enclosed centers (
+                              <strong>{detectEnclosedLetters(plasmaText).join(', ')}</strong>
+                              ). In this style, inner steel counters will fall out when cut. Switch to{' '}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPlasmaLetterStyle('stencil');
+                                  setPlasmaInputSource('type');
+                                  setPlasmaCutEnabled(true);
+                                }}
+                                className="underline font-bold text-white hover:text-[#fed7aa] cursor-pointer bg-transparent border-0 p-0"
+                              >
+                                Stencil (Plasma-Friendly)
+                              </button>{' '}
+                              to keep all centers connected with solid steel bridges!
+                            </span>
+                          </div>
                         )}
+                    </div>
+                  )}
+
+                  {plasmaInputSource === 'draw' && (
+                    <div className="rounded-lg border border-[#f59e0b] bg-[#1a140e] p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#fbbf24] flex items-center gap-1.5">
+                          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                          Freehand Draw (Mouse &amp; Touch Cut Paths)
+                        </span>
+                        <span className="text-[10px] text-[#a8a29a]">
+                          Strokes become 3D plasma cutout holes &amp; slots
+                        </span>
+                      </div>
+
+                      {/* Full Freehand Draw Menu (Pen, Marker, Eraser, Line, Circle, Rectangle, Undo, Redo, Clear) */}
+                      <FreehandDrawMenu
+                        mode="plasma"
+                        activeTool={plasmaDrawTool}
+                        onChangeTool={(t) => setPlasmaDrawTool(t)}
+                        canUndo={plasmaDrawStrokes.length > 0}
+                        canRedo={plasmaDrawRedoStack.length > 0}
+                        onUndo={handlePlasmaDrawUndo}
+                        onRedo={handlePlasmaDrawRedo}
+                        onClear={handlePlasmaDrawClear}
+                        strokeWidthIn={plasmaDrawWidthIn}
+                        onChangeStrokeWidthIn={(w) => setPlasmaDrawWidthIn(w)}
+                        fillClosed={plasmaDrawFillClosed}
+                        onChangeFillClosed={(f) => setPlasmaDrawFillClosed(f)}
+                        bridgeIslands={plasmaDrawBridgeIslands}
+                        onChangeBridgeIslands={(b) => setPlasmaDrawBridgeIslands(b)}
+                        onCloseShape={handlePlasmaDrawCloseShape}
+                        onSmooth={handlePlasmaDrawSmooth}
+                        strokeCount={plasmaDrawStrokes.length}
+                      />
+
+                      {/* Interactive Draw Canvas */}
+                      <div className="relative rounded-lg border border-[#3a3a40] bg-[#121316] p-2 flex flex-col items-center">
+                        <canvas
+                          ref={plasmaDrawCanvasRef}
+                          width={520}
+                          height={Math.max(
+                            160,
+                            Math.min(
+                              300,
+                              Math.round(520 * (plasmaPlateHIn / Math.max(6, plasmaPlateWIn))),
+                            ),
+                          )}
+                          onPointerDown={handlePlasmaDrawPointerDown}
+                          onPointerMove={handlePlasmaDrawPointerMove}
+                          onPointerUp={handlePlasmaDrawPointerUp}
+                          onPointerCancel={handlePlasmaDrawPointerUp}
+                          className="w-full max-w-[520px] rounded border border-[#2a2a2e] touch-none cursor-crosshair shadow-inner"
+                        />
+                        <div className="flex items-center justify-between w-full max-w-[520px] text-[10px] text-[#a8a29a] mt-1.5 px-1">
+                          <span>
+                            {plasmaDrawStrokes.length} stroke(s) on plate · Tool:{' '}
+                            <strong className="text-white">
+                              {plasmaDrawTool === 'pen'
+                                ? 'Plasma Torch (Pen)'
+                                : plasmaDrawTool === 'marker'
+                                  ? 'Broad Kerf (Marker)'
+                                  : plasmaDrawTool === 'eraser'
+                                    ? 'Erase / Restore Steel'
+                                    : plasmaDrawTool === 'line'
+                                      ? 'Straight Line'
+                                      : plasmaDrawTool === 'circle'
+                                        ? 'Circle'
+                                        : 'Rectangle'}
+                            </strong>
+                          </span>
+                          <span>
+                            Plate size: {plasmaPlateWIn}&quot; × {plasmaPlateHIn}&quot; ({(plasmaPlateWIn * 25.4).toFixed(0)} × {(plasmaPlateHIn * 25.4).toFixed(0)} mm)
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {plasmaInputSource === 'upload' && (
+                    <div className="rounded-lg border border-[#38bdf8] bg-[#0f1724] p-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display uppercase tracking-[0.08em] text-[11px] font-bold text-[#7dd3fc] flex items-center gap-1.5">
+                          <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                          Upload Silhouette / Artwork (Luminance Cut)
+                        </span>
+                        <span className="text-[10px] text-[#a8a29a]">
+                          PNG, JPG, SVG or TXT raster
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
@@ -6243,87 +6886,686 @@ export function DesignStudio3D({
                         </div>
                       </div>
                     </div>
-                  </div>
+                  )}
 
                   {/* Plate Geometry + Readiness Check */}
                   <div className="grid grid-cols-1 lg:grid-cols-[1fr_240px] gap-3 items-start">
-                    <div className="space-y-2.5">
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] text-[#cfc9bf]">
-                        <label className="flex flex-col gap-0.5">
-                          <span>
-                            Plate W: {plasmaPlateWIn}&quot; ({(plasmaPlateWIn * 25.4).toFixed(0)} mm)
+                    <div className="space-y-3">
+                      {/* 1. PLATE SHAPE PICKER UI */}
+                      <div className="space-y-2 p-3 rounded-lg bg-[#101014] border border-[#2a2a2e]">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Box className="w-4 h-4 text-[#e8a317]" aria-hidden="true" />
+                            <span className="font-display uppercase tracking-[0.08em] text-xs font-bold text-white">
+                              Plate Contour Shape
+                            </span>
+                            <span className="text-[11px] text-[#e8a317] font-semibold">
+                              ({formatShapeDimensions(plasmaPlateShapeParams)})
+                            </span>
+                          </div>
+                          <span className="text-[10px] text-[#a8a29a]">
+                            Select contour shape · Real 3D steel extrusion &amp; DXF perimeter
                           </span>
-                          <input
-                            type="range"
-                            min={8}
-                            max={60}
-                            step={1}
-                            value={plasmaPlateWIn}
-                            onChange={(e) => setPlasmaPlateWIn(+e.target.value)}
-                            className="accent-[#e8a317]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span>
-                            Plate H: {plasmaPlateHIn}&quot; ({(plasmaPlateHIn * 25.4).toFixed(0)} mm)
-                          </span>
-                          <input
-                            type="range"
-                            min={6}
-                            max={36}
-                            step={1}
-                            value={plasmaPlateHIn}
-                            onChange={(e) => setPlasmaPlateHIn(+e.target.value)}
-                            className="accent-[#e8a317]"
-                          />
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span>Plate Thickness</span>
+                        </div>
+
+                        {/* Shape Buttons: Rectangle, Circle, Arch-Top, Oval, Diamond, Hexagon, Triangle, Half-Round, Custom */}
+                        <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-1.5">
+                          {PLASMA_PLATE_SHAPES.map((shapeOpt) => {
+                            const isSelected = plasmaPlateShape === shapeOpt.id;
+                            return (
+                              <button
+                                key={shapeOpt.id}
+                                type="button"
+                                onClick={() => {
+                                  setPlasmaPlateShape(shapeOpt.id);
+                                  setPlasmaCutEnabled(true);
+                                  if (shapeOpt.id === 'circle') {
+                                    setPlasmaPlateHIn(plasmaPlateWIn);
+                                  } else if (shapeOpt.id === 'arch-top') {
+                                    if (!plasmaPlateArchHeightIn || plasmaPlateArchHeightIn === 0) {
+                                      setPlasmaPlateArchHeightIn(+(plasmaPlateHIn * 0.28).toFixed(1));
+                                    }
+                                  }
+                                }}
+                                title={shapeOpt.shortDesc}
+                                className={`px-2 py-2 rounded-lg border text-center transition-all cursor-pointer flex flex-col items-center justify-center gap-1.5 ${
+                                  isSelected
+                                    ? 'border-[#e8a317] bg-[#241a0e] text-[#f59e0b] shadow-md ring-1 ring-[#e8a317]'
+                                    : 'border-[#2a2a2e] bg-[#141418] text-[#cfc9bf] hover:border-[#e8a317]/60 hover:text-white'
+                                }`}
+                              >
+                                <svg
+                                  viewBox="0 0 32 32"
+                                  className={`w-6 h-6 shrink-0 ${isSelected ? 'text-[#e8a317]' : 'text-[#888]'}`}
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                >
+                                  {shapeOpt.id === 'rectangle' && (
+                                    <rect x="3" y="6" width="26" height="20" rx="1" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                  {shapeOpt.id === 'circle' && (
+                                    <circle cx="16" cy="16" r="12" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                  {shapeOpt.id === 'arch-top' && (
+                                    <path
+                                      d="M 4 26 L 28 26 L 28 14 C 28 6 4 6 4 14 Z"
+                                      fill={isSelected ? 'currentColor' : 'none'}
+                                      fillOpacity="0.18"
+                                    />
+                                  )}
+                                  {shapeOpt.id === 'oval' && (
+                                    <ellipse cx="16" cy="16" rx="13" ry="9" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                  {shapeOpt.id === 'diamond' && (
+                                    <polygon points="16,3 29,16 16,29 3,16" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                  {shapeOpt.id === 'hexagon' && (
+                                    <polygon
+                                      points="16,3 28,10 28,22 16,29 4,22 4,10"
+                                      fill={isSelected ? 'currentColor' : 'none'}
+                                      fillOpacity="0.18"
+                                    />
+                                  )}
+                                  {shapeOpt.id === 'triangle' && (
+                                    <polygon points="16,4 29,27 3,27" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                  {shapeOpt.id === 'half-round' && (
+                                    <path
+                                      d="M 28 24 L 4 24 A 12 12 0 0 1 28 24 Z"
+                                      fill={isSelected ? 'currentColor' : 'none'}
+                                      fillOpacity="0.18"
+                                    />
+                                  )}
+                                  {shapeOpt.id === 'custom' && (
+                                    <rect x="4" y="6" width="24" height="20" rx="4" strokeDasharray="3 2" fill={isSelected ? 'currentColor' : 'none'} fillOpacity="0.18" />
+                                  )}
+                                </svg>
+                                <span className="text-[11px] font-bold leading-tight truncate w-full">
+                                  {shapeOpt.label}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Sizing & Thickness Controls Grid tailored to chosen shape */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-[11px] text-[#cfc9bf]">
+                        {plasmaPlateShape === 'circle' ? (
+                          /* Circle: Diameter (inches first, mm alongside) */
+                          <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e] sm:col-span-2">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-white">Plate Diameter (Ø)</span>
+                              <span className="text-[10px] text-[#a8a29a]">
+                                {(plasmaPlateWIn * 25.4).toFixed(1)} mm
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <div className="relative flex-1">
+                                <SpinbuttonInput
+                                  min={4}
+                                  max={120}
+                                  step="any"
+                                  value={plasmaPlateWIn}
+                                  onCommit={(val) => {
+                                    const safe = Math.max(4, Math.min(120, val));
+                                    setPlasmaPlateWIn(safe);
+                                    setPlasmaPlateHIn(safe);
+                                  }}
+                                  className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                />
+                                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                  in
+                                </span>
+                              </div>
+                              <div className="relative w-24">
+                                <SpinbuttonInput
+                                  min={100}
+                                  max={3048}
+                                  step="any"
+                                  decimals={2}
+                                  value={+(plasmaPlateWIn * 25.4).toFixed(2)}
+                                  onCommit={(val) => {
+                                    const inVal = +(val / 25.4).toFixed(2);
+                                    const safe = Math.max(4, Math.min(120, inVal));
+                                    setPlasmaPlateWIn(safe);
+                                    setPlasmaPlateHIn(safe);
+                                  }}
+                                  className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                />
+                                <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                  mm
+                                </span>
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              min={6}
+                              max={72}
+                              step={1}
+                              value={Math.min(72, Math.max(6, plasmaPlateWIn))}
+                              onChange={(e) => {
+                                const v = +e.target.value;
+                                setPlasmaPlateWIn(v);
+                                setPlasmaPlateHIn(v);
+                              }}
+                              className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                            />
+                            <div className="text-[10px] text-[#e8a317] mt-0.5 font-mono">
+                              Radius: {(plasmaPlateWIn / 2).toFixed(2)}&quot; ({((plasmaPlateWIn / 2) * 25.4).toFixed(1)} mm) · Circumference: {(plasmaPlateWIn * Math.PI).toFixed(1)}&quot;
+                            </div>
+                          </div>
+                        ) : (
+                          <>
+                            {/* Width / Major Axis / Base / Points (Inches first, mm alongside) */}
+                            <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-white">
+                                  {plasmaPlateShape === 'arch-top'
+                                    ? 'Plate Width (Base)'
+                                    : plasmaPlateShape === 'oval'
+                                      ? 'Major Axis (Width)'
+                                      : plasmaPlateShape === 'diamond'
+                                        ? 'Corner Span (Width)'
+                                        : plasmaPlateShape === 'hexagon'
+                                          ? 'Across Points (Width)'
+                                          : plasmaPlateShape === 'triangle'
+                                            ? 'Base Width'
+                                            : plasmaPlateShape === 'half-round'
+                                              ? 'Base Diameter'
+                                              : plasmaPlateShape === 'custom'
+                                                ? 'Plate Width'
+                                                : 'Plate Width'}
+                                </span>
+                                <span className="text-[10px] text-[#a8a29a]">
+                                  {(plasmaPlateWIn * 25.4).toFixed(1)} mm
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1">
+                                  <SpinbuttonInput
+                                    min={4}
+                                    max={120}
+                                    step="any"
+                                    value={plasmaPlateWIn}
+                                    onCommit={(val) => {
+                                      setPlasmaPlateWIn(Math.max(4, Math.min(120, val)));
+                                    }}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                    in
+                                  </span>
+                                </div>
+                                <div className="relative w-20">
+                                  <SpinbuttonInput
+                                    min={100}
+                                    max={3048}
+                                    step="any"
+                                    decimals={2}
+                                    value={+(plasmaPlateWIn * 25.4).toFixed(2)}
+                                    onCommit={(val) => {
+                                      const inVal = +(val / 25.4).toFixed(2);
+                                      setPlasmaPlateWIn(Math.max(4, Math.min(120, inVal)));
+                                    }}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={6}
+                                max={72}
+                                step={1}
+                                value={Math.min(72, Math.max(6, plasmaPlateWIn))}
+                                onChange={(e) => setPlasmaPlateWIn(+e.target.value)}
+                                className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                              />
+                            </div>
+
+                            {/* Height / Minor Axis / Rise / Flats (Inches first, mm alongside) */}
+                            <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-white">
+                                  {plasmaPlateShape === 'arch-top'
+                                    ? 'Overall Height'
+                                    : plasmaPlateShape === 'oval'
+                                      ? 'Minor Axis (Height)'
+                                      : plasmaPlateShape === 'diamond'
+                                        ? 'Vertical Span (Height)'
+                                        : plasmaPlateShape === 'hexagon'
+                                          ? 'Across Flats (Height)'
+                                          : plasmaPlateShape === 'triangle'
+                                            ? 'Apex Height'
+                                            : plasmaPlateShape === 'half-round'
+                                              ? 'Semicircle Rise'
+                                              : plasmaPlateShape === 'custom'
+                                                ? 'Plate Height'
+                                                : 'Plate Height'}
+                                </span>
+                                <span className="text-[10px] text-[#a8a29a]">
+                                  {(plasmaPlateHIn * 25.4).toFixed(1)} mm
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1">
+                                  <SpinbuttonInput
+                                    min={3}
+                                    max={96}
+                                    step="any"
+                                    value={plasmaPlateHIn}
+                                    onCommit={(val) => {
+                                      setPlasmaPlateHIn(Math.max(3, Math.min(96, val)));
+                                    }}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                    in
+                                  </span>
+                                </div>
+                                <div className="relative w-20">
+                                  <SpinbuttonInput
+                                    min={76}
+                                    max={2440}
+                                    step="any"
+                                    decimals={2}
+                                    value={+(plasmaPlateHIn * 25.4).toFixed(2)}
+                                    onCommit={(val) => {
+                                      const inVal = +(val / 25.4).toFixed(2);
+                                      setPlasmaPlateHIn(Math.max(3, Math.min(96, inVal)));
+                                    }}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={4}
+                                max={48}
+                                step={1}
+                                value={Math.min(48, Math.max(4, plasmaPlateHIn))}
+                                onChange={(e) => setPlasmaPlateHIn(+e.target.value)}
+                                className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {/* Arch-Top Extra Dimension: Arch Rise */}
+                        {plasmaPlateShape === 'arch-top' && (
+                          <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-white">Arch Crown Rise</span>
+                              <span className="text-[10px] text-[#a8a29a]">
+                                {(plasmaPlateArchHeightIn * 25.4).toFixed(1)} mm
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <div className="relative flex-1">
+                                <SpinbuttonInput
+                                  min={1}
+                                  max={Math.max(2, +(plasmaPlateHIn * 0.75).toFixed(2))}
+                                  step="any"
+                                  value={plasmaPlateArchHeightIn}
+                                  onCommit={(val) => {
+                                    setPlasmaPlateArchHeightIn(Math.max(1, Math.min(plasmaPlateHIn * 0.75, val)));
+                                  }}
+                                  className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                />
+                                <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                  in
+                                </span>
+                              </div>
+                              <div className="relative w-20">
+                                <SpinbuttonInput
+                                  min={25}
+                                  max={+(Math.max(2, plasmaPlateHIn * 0.75) * 25.4 + 0.1).toFixed(2)}
+                                  step="any"
+                                  decimals={2}
+                                  value={+(plasmaPlateArchHeightIn * 25.4).toFixed(2)}
+                                  onCommit={(val) => {
+                                    const inVal = +(val / 25.4).toFixed(2);
+                                    setPlasmaPlateArchHeightIn(Math.max(1, Math.min(plasmaPlateHIn * 0.75, inVal)));
+                                  }}
+                                  className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                />
+                                <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                  mm
+                                </span>
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              min={1}
+                              max={Math.max(2, Math.round(plasmaPlateHIn * 0.75))}
+                              step={0.5}
+                              value={Math.min(plasmaPlateHIn * 0.75, Math.max(1, plasmaPlateArchHeightIn))}
+                              onChange={(e) => setPlasmaPlateArchHeightIn(+e.target.value)}
+                              className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                            />
+                            <div className="text-[10px] text-[#a8a29a]">
+                              Straight Leg: {(plasmaPlateHIn - plasmaPlateArchHeightIn).toFixed(1)}&quot;
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Custom Shape Extra Dimensions: Corner Radius & Arch Crown Rise */}
+                        {plasmaPlateShape === 'custom' && (
+                          <>
+                            <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-white">Corner Radius</span>
+                                <span className="text-[10px] text-[#a8a29a]">
+                                  {(plasmaPlateCornerRadiusIn * 25.4).toFixed(1)} mm
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1">
+                                  <SpinbuttonInput
+                                    min={0}
+                                    max={Math.min(6, plasmaPlateWIn / 3, plasmaPlateHIn / 3)}
+                                    step="any"
+                                    value={plasmaPlateCornerRadiusIn}
+                                    onCommit={(val) => setPlasmaPlateCornerRadiusIn(Math.max(0, val))}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                    in
+                                  </span>
+                                </div>
+                                <div className="relative w-20">
+                                  <SpinbuttonInput
+                                    min={0}
+                                    max={+(Math.min(6, plasmaPlateWIn / 3, plasmaPlateHIn / 3) * 25.4 + 0.1).toFixed(2)}
+                                    step="any"
+                                    decimals={2}
+                                    value={+(plasmaPlateCornerRadiusIn * 25.4).toFixed(2)}
+                                    onCommit={(val) => setPlasmaPlateCornerRadiusIn(Math.max(0, +(val / 25.4).toFixed(2)))}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={Math.min(6, plasmaPlateWIn / 3, plasmaPlateHIn / 3)}
+                                step={0.125}
+                                value={plasmaPlateCornerRadiusIn}
+                                onChange={(e) => setPlasmaPlateCornerRadiusIn(+e.target.value)}
+                                className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                              />
+                            </div>
+
+                            <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                              <div className="flex items-center justify-between">
+                                <span className="font-semibold text-white">Arch Crown Rise</span>
+                                <span className="text-[10px] text-[#a8a29a]">
+                                  {(plasmaPlateArchHeightIn * 25.4).toFixed(1)} mm
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <div className="relative flex-1">
+                                  <SpinbuttonInput
+                                    min={0}
+                                    max={+(plasmaPlateHIn * 0.75).toFixed(2)}
+                                    step="any"
+                                    value={plasmaPlateArchHeightIn}
+                                    onCommit={(val) => setPlasmaPlateArchHeightIn(Math.max(0, val))}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] text-[#888] pointer-events-none">
+                                    in
+                                  </span>
+                                </div>
+                                <div className="relative w-20">
+                                  <SpinbuttonInput
+                                    min={0}
+                                    max={+(plasmaPlateHIn * 0.75 * 25.4 + 0.1).toFixed(2)}
+                                    step="any"
+                                    decimals={2}
+                                    value={+(plasmaPlateArchHeightIn * 25.4).toFixed(2)}
+                                    onCommit={(val) => setPlasmaPlateArchHeightIn(Math.max(0, +(val / 25.4).toFixed(2)))}
+                                    className="w-full px-2 py-1 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-xs font-mono focus:border-[#e8a317] focus:outline-none"
+                                  />
+                                  <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                    mm
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={Math.max(1, Math.round(plasmaPlateHIn * 0.75))}
+                                step={0.5}
+                                value={plasmaPlateArchHeightIn}
+                                onChange={(e) => setPlasmaPlateArchHeightIn(+e.target.value)}
+                                className="accent-[#e8a317] w-full mt-0.5 cursor-pointer"
+                              />
+                            </div>
+                          </>
+                        )}
+
+                        {/* Plate Thickness (Presets 1/8 to 1" + Custom thickness input) */}
+                        <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-white">Plate Thickness</span>
+                            <span className="text-[10px] text-[#e8a317] font-mono">
+                              {(plasmaPlateThicknessIn * 25.4).toFixed(2)} mm
+                            </span>
+                          </div>
                           <select
-                            value={plasmaPlateThicknessIn}
-                            onChange={(e) => setPlasmaPlateThicknessIn(+e.target.value)}
-                            className="px-2 py-1 rounded bg-[#101012] border border-[#2a2a2e] text-white"
+                            value={
+                              PLASMA_THICKNESS_PRESETS.some(
+                                (p) => Math.abs(p.value - plasmaPlateThicknessIn) < 0.001,
+                              )
+                                ? plasmaPlateThicknessIn
+                                : 'custom'
+                            }
+                            onChange={(e) => {
+                              if (e.target.value !== 'custom') {
+                                setPlasmaPlateThicknessIn(+e.target.value);
+                              }
+                            }}
+                            className="w-full px-2 py-1 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs font-medium cursor-pointer"
                           >
-                            <option value={0.125}>1/8&quot; (3.18 mm)</option>
-                            <option value={0.1875}>3/16&quot; (4.76 mm)</option>
-                            <option value={0.25}>1/4&quot; (6.35 mm)</option>
-                            <option value={0.375}>3/8&quot; (9.53 mm)</option>
+                            {PLASMA_THICKNESS_PRESETS.map((preset) => (
+                              <option key={preset.value} value={preset.value}>
+                                {preset.fraction} ({preset.mm})
+                              </option>
+                            ))}
+                            <option value="custom">Custom thickness...</option>
                           </select>
-                        </label>
-                        <label className="flex flex-col gap-0.5">
-                          <span>3D Placement</span>
+                          {/* Custom thickness inputs (inches first, mm alongside) */}
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <div className="relative flex-1">
+                              <SpinbuttonInput
+                                min={0.03}
+                                max={2.5}
+                                step="any"
+                                value={plasmaPlateThicknessIn}
+                                onCommit={(val) => {
+                                  setPlasmaPlateThicknessIn(Math.max(0.03, Math.min(2.5, val)));
+                                }}
+                                placeholder="in"
+                                className="w-full px-2 py-0.5 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-white text-[11px] font-mono focus:border-[#e8a317] focus:outline-none"
+                              />
+                              <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#888] pointer-events-none">
+                                in
+                              </span>
+                            </div>
+                            <div className="relative w-20">
+                              <SpinbuttonInput
+                                min={0.76}
+                                max={63.5}
+                                step="any"
+                                decimals={2}
+                                value={+(plasmaPlateThicknessIn * 25.4).toFixed(2)}
+                                onCommit={(val) => {
+                                  const inVal = +(val / 25.4).toFixed(4);
+                                  setPlasmaPlateThicknessIn(Math.max(0.03, Math.min(2.5, inVal)));
+                                }}
+                                placeholder="mm"
+                                className="w-full px-2 py-0.5 pr-6 rounded bg-[#16161a] border border-[#3a3a40] text-[#a8a29a] text-[11px] font-mono focus:border-[#e8a317] focus:outline-none"
+                              />
+                              <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[9px] text-[#666] pointer-events-none">
+                                mm
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 3D Placement */}
+                        <div className="flex flex-col gap-1 p-2 rounded bg-[#101014] border border-[#2a2a2e]">
+                          <span className="font-semibold text-white">3D Placement</span>
                           <select
                             value={plasmaPlacement}
                             onChange={(e) =>
                               setPlasmaPlacement(e.target.value as 'front' | 'standalone')
                             }
-                            className="px-2 py-1 rounded bg-[#101012] border border-[#2a2a2e] text-white"
+                            className="w-full px-2 py-1 rounded bg-[#16161a] border border-[#3a3a40] text-white text-xs cursor-pointer"
                           >
                             <option value="front">Mount Ahead of Piece</option>
                             <option value="standalone">Center Floor Stage</option>
                           </select>
-                        </label>
+                          <span className="text-[10px] text-[#a8a29a] mt-1">
+                            {plasmaPlacement === 'front'
+                              ? 'Offset 1.5" in front of piece'
+                              : 'Freestanding plate on shop floor'}
+                          </span>
+                        </div>
                       </div>
 
-                      {/* Plasma-Readiness Check Warnings & Open Shop Measurements */}
-                      <div className="rounded-lg border border-[#2a2a2e] bg-[#0e0e12] p-2.5 space-y-1.5 text-[11px]">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold uppercase tracking-[0.06em] text-[#e2ded5]">
-                            Plasma-Readiness Check:
+                      {/* Interactive Shop Measurement Tools (Tape, Calipers, Angle, Level + Inches & MM) */}
+                      <ShopMeasurementTools
+                        sectionTitle="Plasma Cut Precision Measuring Suite (Tape, Calipers, Angle Finder, Level)"
+                        currentWidthIn={plasmaPlateWIn}
+                        currentHeightIn={plasmaPlateHIn}
+                        currentThicknessIn={plasmaPlateThicknessIn}
+                        onApplyWidthIn={(w) => setPlasmaPlateWIn(w)}
+                        onApplyHeightIn={(h) => setPlasmaPlateHIn(h)}
+                        onApplyThicknessIn={(t) => setPlasmaPlateThicknessIn(t)}
+                        compact
+                      />
+
+                      {/* Extended Plasma-Readiness Check Warnings & Open Shop Measurements */}
+                      <div className="rounded-lg border border-[#2a2a2e] bg-[#0e0e12] p-3 space-y-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 border-b border-[#222228] pb-1.5">
+                          <span className="font-bold uppercase tracking-[0.06em] text-[#e2ded5] flex items-center gap-1.5">
+                            <Flame className="w-3.5 h-3.5 text-[#f59e0b]" aria-hidden="true" />
+                            Plasma-Readiness Check (Torch Path &amp; Structural Steel):
                           </span>
-                          {plasmaAnalysis && plasmaAnalysis.islandCount > 0 ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-950/90 border border-rose-700 text-rose-200 font-semibold">
-                              <AlertTriangle className="w-3 h-3" aria-hidden="true" />
-                              {plasmaAnalysis.islandCount} floating island(s) — counters will drop out unless stencil-bridged
-                            </span>
-                          ) : (
-                            <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-700 text-emerald-200 font-semibold">
-                              0 floating islands detected
-                            </span>
-                          )}
+                          <span className="text-[10px] text-[#a8a29a]">
+                            Evaluates disconnected steel islands &amp; minimum bridge webs
+                          </span>
+                        </div>
+
+                        {/* Floating Islands Flag & Warnings */}
+                        {(() => {
+                          const enclosedInText =
+                            plasmaInputSource === 'type' ? detectEnclosedLetters(plasmaText) : [];
+                          const islandCount = plasmaAnalysis?.islandCount ?? 0;
+                          const hasFloatingIslands = islandCount > 0;
+                          const hasUnbridgedLetters =
+                            plasmaInputSource === 'type' &&
+                            plasmaLetterStyle !== 'stencil' &&
+                            enclosedInText.length > 0;
+
+                          if (hasFloatingIslands || hasUnbridgedLetters) {
+                            return (
+                              <div className="rounded-md border border-rose-800/80 bg-rose-950/60 p-2.5 text-rose-200 space-y-1.5">
+                                <div className="flex items-start gap-2">
+                                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                                  <div className="space-y-1 flex-1">
+                                    <div className="font-semibold text-xs text-rose-100">
+                                      Floating Islands Warning: {islandCount} disconnected scrap island(s) detected!
+                                    </div>
+                                    {plasmaInputSource === 'type' && (
+                                      <p className="text-[11px] leading-relaxed text-rose-200/90 m-0">
+                                        Enclosed counters in letters{' '}
+                                        <strong className="text-white font-mono">
+                                          {enclosedInText.length > 0
+                                            ? `(${enclosedInText.join(', ')})`
+                                            : '(O, A, D, P, B, R, etc.)'}
+                                        </strong>{' '}
+                                        have unbridged centers that will fall straight out into the slag tray when plasma cut! Switch to{' '}
+                                        <strong className="text-[#fde68a]">Stencil (Plasma-Friendly)</strong> style or add bridging tabs to tie letter centers to the plate.
+                                      </p>
+                                    )}
+                                    {plasmaInputSource === 'draw' && (
+                                      <p className="text-[11px] leading-relaxed text-rose-200/90 m-0">
+                                        Fully closed cut loops leave disconnected steel islands that drop out on the table! Use the{' '}
+                                        <strong className="text-white">Erase (Steel)</strong> tool to carve bridge openings in the path, or enable{' '}
+                                        <strong className="text-[#fde68a]">Stencil-bridge islands</strong>.
+                                      </p>
+                                    )}
+                                    {plasmaInputSource === 'upload' && (
+                                      <p className="text-[11px] leading-relaxed text-rose-200/90 m-0">
+                                        Enclosed black/white cut silhouettes will drop center steel pieces. Enable{' '}
+                                        <strong className="text-[#fde68a]">Stencil-bridge islands</strong> or add tabs in your vector art before cutting.
+                                      </p>
+                                    )}
+                                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                                      {plasmaInputSource === 'type' && plasmaLetterStyle !== 'stencil' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPlasmaLetterStyle('stencil')}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#f59e0b] hover:bg-[#fbbf24] text-[#141210] font-bold text-xs cursor-pointer shadow-sm"
+                                        >
+                                          <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                                          Switch to Stencil (Plasma-Friendly)
+                                        </button>
+                                      )}
+                                      {plasmaInputSource === 'draw' && !plasmaDrawBridgeIslands && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPlasmaDrawBridgeIslands(true)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#f59e0b] hover:bg-[#fbbf24] text-[#141210] font-bold text-xs cursor-pointer shadow-sm"
+                                        >
+                                          <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                                          Enable Stencil-Bridging
+                                        </button>
+                                      )}
+                                      {plasmaInputSource === 'upload' && !plasmaBridgeIslands && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setPlasmaBridgeIslands(true)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#f59e0b] hover:bg-[#fbbf24] text-[#141210] font-bold text-xs cursor-pointer shadow-sm"
+                                        >
+                                          <Flame className="w-3.5 h-3.5" aria-hidden="true" />
+                                          Enable Stencil-Bridging
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded bg-emerald-950/80 border border-emerald-700 text-emerald-200 font-semibold text-xs">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
+                              <span>0 floating islands detected — all steel geometry continuous with plate perimeter</span>
+                            </div>
+                          );
+                        })()}
+
+                        {/* Thin Web Check */}
+                        <div className="flex flex-wrap items-center gap-2">
                           {plasmaAnalysis && plasmaAnalysis.thinWebCount > 0 ? (
-                            <span className="px-2 py-0.5 rounded bg-amber-950/90 border border-amber-700 text-amber-200 font-semibold">
-                              Thin web check: {plasmaAnalysis.thinWebCount} span(s) &lt; {PLASMA_PLACEHOLDER_MIN_WEB_IN}&quot; placeholder limit
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/90 border border-amber-700 text-amber-200 font-semibold">
+                              <AlertTriangle className="w-3 h-3 text-amber-400" aria-hidden="true" />
+                              Thin web check: {plasmaAnalysis.thinWebCount} span(s) &lt; {PLASMA_PLACEHOLDER_MIN_WEB_IN}&quot; placeholder limit — inspect tabs to prevent torch blowout
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-200">
@@ -6331,7 +7573,9 @@ export function DesignStudio3D({
                             </span>
                           )}
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px] text-[#fca5a5]">
+
+                        {/* Standing rules: Kerf, minimum bridge/web, and nozzle amps MUST stay labeled NEEDING RAY'S MEASUREMENT */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-[10px] text-[#fca5a5] pt-1 border-t border-[#2a2a2e]/60">
                           <div>Plasma Kerf Width: NEEDING RAY&apos;S MEASUREMENT</div>
                           <div>Min Bridge / Web Width: NEEDING RAY&apos;S MEASUREMENT</div>
                           <div>Nozzle Amps / IPM: NEEDING RAY&apos;S MEASUREMENT</div>
@@ -6363,6 +7607,14 @@ export function DesignStudio3D({
                         >
                           <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
                           View in Cut List
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudioTab('submittal')}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-[#c9883d]/60 bg-[#241a0e] hover:border-[#e8a317] text-[#e8a317] text-xs font-semibold cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                          View Technical Drawing
                         </button>
                       </div>
                     </div>
@@ -9292,6 +10544,30 @@ export function DesignStudio3D({
           </div>
         </div>
       </div>
+      {/* Isometric View / Print Modal */}
+      <IsometricDrawingModal
+        isOpen={showStudioIsoModal}
+        onClose={() => setShowStudioIsoModal(false)}
+        config={config}
+        plasmaProps={
+          studioIsoModalTarget === 'plasma' || (!config.hasPiece && plasmaCutEnabled)
+            ? {
+                plateWidthIn: plasmaPlateWIn,
+                plateHeightIn: plasmaPlateHIn,
+                plateThicknessIn: plasmaPlateThicknessIn,
+                plateShape: plasmaPlateShape,
+                plateShapeParams: plasmaPlateShapeParams,
+                plasmaAnalysis,
+              }
+            : null
+        }
+        title={
+          studioIsoModalTarget === 'plasma' || (!config.hasPiece && plasmaCutEnabled)
+            ? `CNC Plasma Cut Plate (${plasmaPlateShape})`
+            : `3D Studio — ${PIECES[config.piece].label}`
+        }
+      />
+
       {/* Unified Portfolio Picker Modal (Ray's Artist Portfolio · 2026) */}
       <PortfolioPickerModal
         open={portfolioModalTarget !== null}

@@ -4,6 +4,11 @@ import {
   getActiveSupplierSpecs,
   getEffectivePicketInches,
 } from '../types/configurator';
+import {
+  PlasmaPlateShape,
+  PlasmaPlateShapeParams,
+  getPlateContourNorm,
+} from '../cad/plateShapes';
 
 export interface PlasmaPlateDxfSpec {
   enabled: boolean;
@@ -11,6 +16,8 @@ export interface PlasmaPlateDxfSpec {
   heightIn: number;
   loopsNorm: Array<Array<[number, number]>>;
   label?: string;
+  shape?: PlasmaPlateShape;
+  shapeParams?: PlasmaPlateShapeParams;
 }
 
 /**
@@ -632,13 +639,32 @@ export function generateCutDxf(
 
   // Emit Plasma Cut Steel Plate perimeter + extracted closed cutout loops
   if (hasPlasma && plasmaPlate) {
-    addRect(plasmaOffX, 0, plasmaWIn, plasmaHIn, 'CUT');
+    const contour = getPlateContourNorm(
+      plasmaPlate.shape || 'rectangle',
+      plasmaPlate.shapeParams || {
+        widthIn: plasmaWIn,
+        heightIn: plasmaHIn,
+        shape: plasmaPlate.shape || 'rectangle',
+      },
+    );
+    for (let i = 0; i < contour.length; i++) {
+      const [ax, ay] = contour[i];
+      const [bx, by] = contour[(i + 1) % contour.length];
+      addLine(
+        plasmaOffX + ax * plasmaWIn,
+        (1 - ay) * plasmaHIn,
+        plasmaOffX + bx * plasmaWIn,
+        (1 - by) * plasmaHIn,
+        'CUT',
+      );
+    }
     if (plasmaPlate.label) {
+      const shapePrefix = plasmaPlate.shape && plasmaPlate.shape !== 'rectangle' ? `${plasmaPlate.shape.toUpperCase()} ` : '';
       addText(
         plasmaOffX + plasmaWIn / 2,
         plasmaHIn + 2.5,
         1.5,
-        `PLASMA PLATE: ${plasmaPlate.label} (KERF NEEDING RAY MEASUREMENT)`,
+        `PLASMA PLATE: ${shapePrefix}${plasmaPlate.label} (KERF NEEDING RAY MEASUREMENT)`,
         'CUT',
       );
     }
